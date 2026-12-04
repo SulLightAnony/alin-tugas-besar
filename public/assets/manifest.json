@@ -1,0 +1,28 @@
+{
+  "gridStandard": {
+    "tileSize": 16,
+    "entitySpriteSize": 32,
+    "entityFootHitbox": 16,
+    "iconSize": 24,
+    "notes": "Drop PNG sprite sheets into public/assets/ matching these paths to replace programmatic pixel-art placeholders automatically with zero code refactoring."
+  },
+  "sprites": {
+    "tanjiro_walk_down":  { "path": "assets/tanjiro_walk_down.png",  "frameWidth": 32, "frameHeight": 32, "frames": 4 },
+    "tanjiro_walk_up":    { "path": "assets/tanjiro_walk_up.png",    "frameWidth": 32, "frameHeight": 32, "frames": 4 },
+    "tanjiro_walk_left":  { "path": "assets/tanjiro_walk_left.png",  "frameWidth": 32, "frameHeight": 32, "frames": 4 },
+    "tanjiro_walk_right": { "path": "assets/tanjiro_walk_right.png", "frameWidth": 32, "frameHeight": 32, "frames": 4 },
+    "tanjiro_slash":      { "path": "assets/tanjiro_slash.png",      "frameWidth": 32, "frameHeight": 32, "frames": 3 },
+    "demon_stalker":      { "path": "assets/demon_stalker.png",      "frameWidth": 32, "frameHeight": 32, "frames": 4 },
+    "demon_feral":        { "path": "assets/demon_feral.png",        "frameWidth": 32, "frameHeight": 32, "frames": 4 },
+    "demon_brute":        { "path": "assets/demon_brute.png",        "frameWidth": 32, "frameHeight": 32, "frames": 4 },
+    "tileset_forest":     { "path": "assets/tileset_forest.png",     "frameWidth": 16, "frameHeight": 16, "frames": 5 },
+    "icon_skill_1":       { "path": "assets/icon_skill_1.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 },
+    "icon_skill_2":       { "path": "assets/icon_skill_2.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 },
+    "icon_skill_3":       { "path": "assets/icon_skill_3.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 },
+    "icon_skill_4":       { "path": "assets/icon_skill_4.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 },
+    "icon_skill_5":       { "path": "assets/icon_skill_5.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 },
+    "icon_skill_6":       { "path": "assets/icon_skill_6.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 },
+    "icon_skill_7":       { "path": "assets/icon_skill_7.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 },
+    "icon_skill_8":       { "path": "assets/icon_skill_8.png",       "frameWidth": 24, "frameHeight": 24, "frames": 1 }
+  }
+}

@@ -1,0 +1,32 @@
+/* tslint:disable */
+/* eslint-disable */
+export const memory: WebAssembly.Memory;
+export const __wbg_gameengine_free: (a: number, b: number) => void;
+export const gameengine_allocate_stat: (a: number, b: number) => number;
+export const gameengine_equip_skill: (a: number, b: number, c: number) => number;
+export const gameengine_get_buffer_ptr: (a: number) => number;
+export const gameengine_get_distance_walked: (a: number) => number;
+export const gameengine_get_map_init_json: (a: number) => [number, number];
+export const gameengine_get_pos_x: (a: number) => number;
+export const gameengine_get_pos_y: (a: number) => number;
+export const gameengine_get_render_state_json: (a: number) => [number, number];
+export const gameengine_get_save_payload_json: (a: number) => [number, number];
+export const gameengine_get_spotted_count: (a: number) => bigint;
+export const gameengine_is_spotted: (a: number) => number;
+export const gameengine_load_profile_json: (a: number, b: number, c: number) => void;
+export const gameengine_new: (a: number, b: number) => number;
+export const gameengine_set_attack_state: (a: number, b: number, c: number) => void;
+export const gameengine_set_input: (a: number, b: number) => void;
+export const gameengine_set_mouse_world: (a: number, b: number, c: number) => void;
+export const gameengine_set_paused: (a: number, b: number) => void;
+export const gameengine_start_stage: (a: number, b: number, c: number) => void;
+export const gameengine_step: (a: number, b: number) => void;
+export const gameengine_trigger_dash: (a: number) => void;
+export const gameengine_trigger_skill_slot: (a: number, b: number) => void;
+export const gameengine_unlock_skill: (a: number, b: number) => number;
+export const gameengine_update: (a: number) => void;
+export const __wbindgen_externrefs: WebAssembly.Table;
+export const __wbindgen_free: (a: number, b: number, c: number) => void;
+export const __wbindgen_malloc: (a: number, b: number) => number;
+export const __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+export const __wbindgen_start: () => void;

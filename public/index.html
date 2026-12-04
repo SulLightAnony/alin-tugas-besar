@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Demon Slayer Counterfeit — Bab 3 Ruang Vektor Euclidean</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <!-- ======================== 1. LOGIN SCREEN ======================== -->
+  <section id="login-screen" class="screen-layer">
+    <div class="login-card">
+      <div class="ichimatsu-bar"></div>
+      <div class="login-body">
+        <div class="brand-eyebrow">Demon Slayer Corps • 25TI2103 Aljabar Linear</div>
+        <h1 class="brand-title">Demon Slayer Counterfeit</h1>
+        <p class="brand-sub">
+          Aksi rogue-like manual melee berbasis <strong>Rust + WebAssembly</strong>, <strong>WebGL2 Shadows</strong>,
+          dan <strong>SQLite</strong> (Ruang Vektor Euclidean Bab 3).
+        </p>
+
+        <form id="login-form" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="form-group">
+            <label for="uname">Username / NIM</label>
+            <input id="uname" autocomplete="username" placeholder="Masukkan username (mis. DSC)" required />
+          </div>
+          <div class="form-group">
+            <label for="upass">Kata Sandi</label>
+            <input id="upass" type="password" autocomplete="current-password" placeholder="Masukkan kata sandi" required />
+          </div>
+          <button id="btn-login" type="submit" class="btn btn-primary">Masuk &amp; Muat Progres SQLite</button>
+        </form>
+
+        <div class="default-hint">
+          <span>Akun default ter-seed: <strong>DSC</strong> / <strong>0216</strong></span>
+          <button id="btn-fill-dsc" type="button" class="btn btn-ghost">Isi DSC</button>
+        </div>
+
+        <div id="login-error"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================== 2. MAIN HUB / LEVEL SELECT ======================== -->
+  <section id="hub-screen" class="screen-layer hidden">
+    <div class="ichimatsu-bar"></div>
+    <header class="hub-header">
+      <div class="hub-brand">
+        <span>DEMON SLAYER CORPS HEADQUARTERS</span>
+        <h1>Demon Slayer Counterfeit</h1>
+      </div>
+
+      <div class="hub-profile-pills">
+        <span class="pill">Slayer: <strong id="hub-username">-</strong></span>
+        <span class="pill">LVL <strong id="hub-level">1</strong></span>
+        <span class="pill">Demons Slain: <strong id="hub-kills">0</strong></span>
+        <span class="pill">Spotted: <strong id="hub-spotted">0</strong></span>
+        <span class="pill">Distance: <strong id="hub-dist">0m</strong></span>
+        <span class="pill">Highest Stage: <strong id="hub-stage">1</strong></span>
+      </div>
+
+      <div class="hub-actions">
+        <button id="hub-btn-build" type="button" class="btn btn-cyan">Character &amp; Skills [C]</button>
+        <button id="hub-btn-save" type="button" class="btn btn-primary">Save to SQLite</button>
+        <button id="hub-btn-logout" type="button" class="btn btn-ghost">Log Out</button>
+      </div>
+    </header>
+
+    <main class="hub-content">
+      <div class="hub-section-head">
+        <div>
+          <h2>Misi Kampanye Korps Pembasmi Iblis (Stage 1–10)</h2>
+          <p>
+            Kontrol PC: <strong>WASD</strong> Gerak • <strong>Mouse</strong> Bidik 360° •
+            <strong>LMB / J</strong> 3-Swing Combo • <strong>Space/Shift</strong> Dash •
+            <strong>Q / E / R</strong> Skill &amp; Ultimate • <strong>V</strong> Vector Debug HUD
+          </p>
+        </div>
+        <span id="hub-save-msg" style="font-size:11px;color:#6ee7b7;"></span>
+      </div>
+
+      <div id="level-grid" class="level-grid"></div>
+    </main>
+  </section>
+
+  <!-- ======================== 3. GAMEPLAY VIEWPORT (16:9) ======================== -->
+  <section id="game-screen" class="hidden">
+    <div class="viewport-frame">
+      <canvas id="game-canvas" width="480" height="270"></canvas>
+      <canvas id="overlay-canvas" width="960" height="540"></canvas>
+
+      <div class="hud-layer">
+        <!-- TOP ROW -->
+        <div class="hud-top">
+          <!-- Top-Left: HP / SP / ULT / EXP -->
+          <div class="hud-panel hud-bars">
+            <div class="bar-row">
+              <div class="bar-label"><span>HP</span><span id="hud-hp-txt">100 / 100</span></div>
+              <div class="bar-track"><div id="hud-hp-fill" class="bar-fill bar-hp" style="width:100%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-label"><span>SP (Breath)</span><span id="hud-sp-txt">100 / 100</span></div>
+              <div class="bar-track"><div id="hud-sp-fill" class="bar-fill bar-sp" style="width:100%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-label"><span>ULT Gauge [R]</span><span id="hud-ult-txt">0%</span></div>
+              <div class="bar-track"><div id="hud-ult-fill" class="bar-fill bar-ult" style="width:0%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-track" style="height:5px;"><div id="hud-exp-fill" class="bar-fill bar-exp" style="width:0%"></div></div>
+            </div>
+            <div class="hud-lvl-row">
+              <span>LVL <strong id="hud-lvl">1</strong></span>
+              <span id="hud-pts-alert" class="points-alert hidden">[C] +Points!</span>
+            </div>
+          </div>
+
+          <!-- Top-Center: Dawn Countdown & Wave -->
+          <div class="hud-panel hud-dawn">
+            <svg class="dawn-arc-wrap" viewBox="0 0 110 18">
+              <path d="M 8 15 Q 55 -2 102 15" fill="none" stroke="#334155" stroke-width="2" />
+              <circle id="dawn-orb" cx="8" cy="15" r="4" fill="#93c5fd" />
+            </svg>
+            <div class="dawn-timer-row">
+              <span id="hud-timer">03:00</span>
+            </div>
+            <div class="dawn-meta">
+              <span>Wave <strong id="hud-wave">1/4</strong></span>
+              <span>Slain <strong id="hud-kills">0</strong></span>
+              <span id="hud-phase-label" style="color:#93c5fd;">Midnight</span>
+            </div>
+          </div>
+
+          <!-- Top-Right: Quick Buttons -->
+          <div class="hud-right">
+            <div class="hud-btn-row">
+              <button id="hud-btn-build" type="button" class="btn btn-ghost">[C] Build</button>
+              <button id="hud-btn-vec" type="button" class="btn btn-ghost">[V] Vectors</button>
+              <button id="hud-btn-audio" type="button" class="btn btn-ghost">SFX: ON</button>
+              <button id="hud-btn-save" type="button" class="btn btn-ghost">Save</button>
+              <button id="hud-btn-menu" type="button" class="btn btn-ghost">[Esc]</button>
+            </div>
+            <div id="hud-spotted-badge" class="hidden">! SPOTTED BY DEMON (LOS Bab 3.2)</div>
+            <div id="hud-toast"></div>
+          </div>
+        </div>
+
+        <!-- Level-Up Banner -->
+        <div id="level-up-toast" class="hidden">LEVEL UP! +2 Stat Pts • +1 Skill Pt</div>
+
+        <!-- Live Linear Algebra Telemetry HUD (toggled with V) -->
+        <aside id="math-hud" class="hidden">
+          <div class="mh-title">LINEAR ALGEBRA BAB 3 — LIVE TELEMETRY [V]</div>
+          <div class="mh-row"><span class="mh-key">Pos (x, y)</span><span id="mh-pos" class="mh-val">-</span></div>
+          <div class="mh-row"><span class="mh-key">Velocity ||v||</span><span id="mh-vel" class="mh-val ok">-</span></div>
+          <div class="mh-row"><span class="mh-key">Aim Unit â</span><span id="mh-aim" class="mh-val">-</span></div>
+          <div class="mh-row"><span class="mh-key">Surface / Wind w</span><span id="mh-tile" class="mh-val">-</span></div>
+          <div class="mh-row"><span class="mh-key">Nearest ||d||</span><span id="mh-dist" class="mh-val">-</span></div>
+          <div class="mh-row"><span class="mh-key">d̂ · f̂ vs cos(FOV/2)</span><span id="mh-dot" class="mh-val">-</span></div>
+          <div class="mh-row"><span class="mh-key">Wall n / proj_n(v)</span><span id="mh-proj" class="mh-val">-</span></div>
+          <div class="mh-row"><span class="mh-key">Slide v_slide</span><span id="mh-slide" class="mh-val">-</span></div>
+          <div class="mh-row"><span class="mh-key">Spotted / Threads</span><span id="mh-meta" class="mh-val gold">-</span></div>
+        </aside>
+
+        <!-- BOTTOM ROW: Combat Action Bar -->
+        <div class="hud-bottom">
+          <div class="action-bar">
+            <div id="slot-lmb" class="slot" title="Manual 3-Swing Nichirin Combo (Klik berirama atau Tahan LMB / J)">
+              <span class="slot-key">LMB</span>
+              <span style="font-size:16px;">⚔</span>
+              <div class="combo-pips">
+                <span id="pip-1" class="combo-pip"></span>
+                <span id="pip-2" class="combo-pip"></span>
+                <span id="pip-3" class="combo-pip"></span>
+              </div>
+              <span class="slot-label">Nichirin</span>
+            </div>
+
+            <div id="slot-dash" class="slot" title="Breathing Dash (Space / Shift) — 16 SP">
+              <span class="slot-key">SPC</span>
+              <span class="slot-cost">16</span>
+              <span style="font-size:16px;">💨</span>
+              <span class="slot-label">Dash</span>
+              <div id="cd-dash" class="slot-cd hidden"></div>
+            </div>
+
+            <div id="slot-q" class="slot" title="Active Skill Slot Q">
+              <span class="slot-key">Q</span>
+              <span id="cost-q" class="slot-cost"></span>
+              <img id="icon-q" alt="Skill Q" />
+              <span id="label-q" class="slot-label">Empty</span>
+              <div id="cd-q" class="slot-cd hidden"></div>
+            </div>
+
+            <div id="slot-e" class="slot" title="Active Skill Slot E">
+              <span class="slot-key">E</span>
+              <span id="cost-e" class="slot-cost"></span>
+              <img id="icon-e" alt="Skill E" />
+              <span id="label-e" class="slot-label">Empty</span>
+              <div id="cd-e" class="slot-cd hidden"></div>
+            </div>
+
+            <div id="slot-r" class="slot" title="Ultimate Skill Slot R (Requires 100% ULT)">
+              <span class="slot-key">R</span>
+              <span class="slot-cost" style="color:#fbbf24;">ULT</span>
+              <img id="icon-r" alt="Skill R" />
+              <span id="label-r" class="slot-label">Locked</span>
+              <div id="cd-r" class="slot-cd hidden"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================== 4. CHARACTER & SKILL TREE MODAL (C / Tab) ======================== -->
+  <div id="build-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>Tanjiro Kamado — Character &amp; Breathing Arts</h2>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span class="pill">Stat Pts: <strong id="modal-stat-pts" style="color:#fde047;">0</strong></span>
+          <span class="pill">Skill Pts: <strong id="modal-skill-pts" style="color:#44d4ff;">0</strong></span>
+          <button id="btn-close-build" type="button" class="btn btn-ghost">Tutup [C]</button>
+        </div>
+      </div>
+
+      <div class="modal-tabs">
+        <button class="tab-btn active" data-tab="stats" type="button">5 Stats</button>
+        <button class="tab-btn" data-tab="skills" type="button">Breathing Skill Tree (8)</button>
+        <button class="tab-btn" data-tab="support" type="button">Support Corps (Coming Soon)</button>
+      </div>
+
+      <div class="modal-body">
+        <!-- Tab 1: 5 Stats -->
+        <div id="tab-stats" class="stat-list"></div>
+
+        <!-- Tab 2: 2-Branch Skill Tree -->
+        <div id="tab-skills" class="skill-tree-layout hidden">
+          <div class="tree-canvas-wrap" id="skill-tree-nodes"></div>
+          <div class="skill-detail-box" id="skill-detail-box"></div>
+        </div>
+
+        <!-- Tab 3: Support Corps Preview -->
+        <div id="tab-support" class="hidden">
+          <p style="font-size:11px;color:var(--text-muted);margin-bottom:10px;">
+            Sistem sekutu Korps Pembasmi Iblis (Support Energy, Cooldown &amp; Support EXP) disiapkan untuk Sprint 2 tanpa perlu merombak struktur UI.
+          </p>
+          <div id="support-grid" class="support-grid"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== 5. PAUSE MODAL (Esc) ======================== -->
+  <div id="pause-modal" class="modal-backdrop hidden">
+    <div class="modal-card compact">
+      <div class="modal-header">
+        <h2>Permainan Dijeda</h2>
+      </div>
+      <div class="modal-body">
+        <p style="font-size:12px;color:var(--text-muted);">
+          Stage 1: Moonlit Forest — Survive Until Dawn
+        </p>
+        <button id="btn-resume" type="button" class="btn btn-primary">Lanjutkan Pertarungan [Esc]</button>
+        <button id="btn-pause-build" type="button" class="btn btn-cyan">Buka Character &amp; Skill Tree [C]</button>
+        <button id="btn-pause-save" type="button" class="btn btn-gold">Simpan Progres ke SQLite</button>
+        <button id="btn-pause-hub" type="button" class="btn btn-ghost">Kembali ke Level Select Hub</button>
+        <div id="pause-msg" style="font-size:11px;color:#6ee7b7;text-align:center;min-height:14px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== 6. VICTORY / GAME OVER MODAL ======================== -->
+  <div id="result-modal" class="modal-backdrop hidden">
+    <div class="modal-card compact">
+      <div class="modal-header">
+        <h2 id="result-title">Dawn Has Arrived!</h2>
+      </div>
+      <div class="modal-body">
+        <p id="result-desc" style="font-size:12px;color:var(--text-muted);line-height:1.5;"></p>
+        <div class="summary-stats">
+          <div class="summary-cell"><span>Demons Slain (Run)</span><strong id="res-kills">0</strong></div>
+          <div class="summary-cell"><span>Player Level</span><strong id="res-lvl">1</strong></div>
+          <div class="summary-cell"><span>Total Spotted (LOS)</span><strong id="res-spotted">0</strong></div>
+          <div class="summary-cell"><span>Distance Walked</span><strong id="res-dist">0 px</strong></div>
+        </div>
+        <button id="btn-res-retry" type="button" class="btn btn-primary">Main Lagi (Fresh Run)</button>
+        <button id="btn-res-save-hub" type="button" class="btn btn-cyan">Simpan ke SQLite &amp; Kembali ke Hub</button>
+        <div id="res-msg" style="font-size:11px;color:#6ee7b7;text-align:center;min-height:14px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+# Local read-only template materials (never push duplicate copies)
+materials/
+
+# Rust build artifacts
+target/
+game_wasm/target/
+server/target/
+
+# SQLite database files (force-add server/game.db when submitting: git add -f server/game.db)
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+*.swp
