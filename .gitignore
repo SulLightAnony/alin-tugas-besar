@@ -1,18 +1,36 @@
-# Local read-only template materials (never push duplicate copies)
-materials/
+# ==============================================================================
+# .gitignore & Daftar File yang TIDAK Dikirim ke Dosen (Microsoft Teams .zip)
+# ==============================================================================
 
-# Rust build artifacts
+# 1. Folder referensi/template lokal & skill assistant (JANGAN dikirim ke dosen)
+materials/
+skills/
+.gemini/
+.claude/
+.cursor/
+
+# 2. Artefak kompilasi Rust (ukuran sangat besar, WAJIB dikecualikan dari .zip)
 target/
 game_wasm/target/
 server/target/
 
-# SQLite database files (force-add server/game.db when submitting: git add -f server/game.db)
+# 3. File database sementara (WAJIB sertakan server/game.db di .zip pengumpulan!)
 *.db
+!server/game.db
 *.db-journal
 *.db-shm
 *.db-wal
 
-# OS / Editor files
+# 4. File sementara Microsoft Word (lock file saat .docx sedang dibuka) & arsip
+~$*
+*.tmp
+*.bak
+*.zip
+
+# 5. Konfigurasi IDE, log, dan file sistem OS
+.vscode/
+.idea/
 .DS_Store
 Thumbs.db
 *.swp
+*.log

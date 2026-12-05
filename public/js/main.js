@@ -1,4 +1,5 @@
 // Main Application Controller for Demon Slayer Counterfeit
+// Handcrafted Pixel-Art UI Controller with full Keyboard/Mouse Parity & Tactile SFX Hooks
 
 import { LEVELS, STATS_META, SKILLS_META, SUPPORT_CORPS_PLACEHOLDERS, getSkillById } from './config.js';
 import { AssetManager } from './assets.js';
@@ -15,6 +16,18 @@ const TILE_NAMES = {
   4: 'Moonlit Shrine',
 };
 
+// Deterministic keyboard traversal map for the 2-Branch Breathing Skill Tree
+const SKILL_NAV = {
+  1: { down: 2, left: 2, right: 4 },
+  2: { up: 1, down: 3, right: 4 },
+  3: { up: 2, down: 7, right: 5 },
+  7: { up: 3, right: 6 },
+  4: { up: 1, down: 5, left: 2 },
+  5: { up: 4, down: 6, left: 3 },
+  6: { up: 5, down: 8, left: 7 },
+  8: { up: 6, left: 7 },
+};
+
 const app = {
   user: null,
   engine: null,
@@ -29,6 +42,8 @@ const app = {
   pauseModalOpen: false,
   resultShown: false,
   activeBuildTab: 'stats',
+  selectedStageId: 1,
+  focusedStatIdx: 0,
   selectedSkillId: 1,
 
   // Input state
@@ -37,7 +52,9 @@ const app = {
   mouseScreen: { x: VIEW_W * 0.6, y: VIEW_H * 0.5 },
   lastFrameTime: 0,
   rafId: null,
+  titleRafId: null,
   toastTimer: null,
+  reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 
 const KEY_BITS = {
@@ -58,6 +75,7 @@ async function bootstrap() {
   wireHudAndModalEvents();
   wireGameplayInputs();
   renderSupportTab();
+  startTitleBackdrop();
 }
 
 function showView(name) {
@@ -65,12 +83,18 @@ function showView(name) {
   $('login-screen').classList.toggle('hidden', name !== 'login');
   $('hub-screen').classList.toggle('hidden', name !== 'hub');
   $('game-screen').classList.toggle('hidden', name !== 'game');
+
+  if (name === 'login') {
+    startTitleBackdrop();
+  } else {
+    stopTitleBackdrop();
+  }
 }
 
 function showToast(elId, msg, isError = false) {
   const el = $(elId);
   if (!el) return;
-  el.style.color = isError ? '#fb7185' : '#6ee7b7';
+  el.style.color = isError ? '#eb5e67' : '#52b88d';
   el.textContent = msg;
   clearTimeout(app.toastTimer);
   app.toastTimer = setTimeout(() => {
@@ -78,12 +102,145 @@ function showToast(elId, msg, isError = false) {
   }, 2800);
 }
 
+function pulseEquipFlash(el) {
+  if (!el || app.reducedMotion) return;
+  el.classList.remove('equip-flash');
+  void el.offsetWidth;
+  el.classList.add('equip-flash');
+}
+
+// ======================== PROCEDURAL PIXEL-ART TITLE BACKDROP (240x135) ========================
+function startTitleBackdrop() {
+  stopTitleBackdrop();
+  const canvas = $('title-bg-canvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const W = 240;
+  const H = 135;
+
+  const stars = [];
+  for (let i = 0; i < 36; i++) {
+    const h = ((i * 73856093) ^ 0x5f3759df) >>> 0;
+    stars.push({ x: h % W, y: 4 + ((h >> 8) % 58), phase: i * 0.7 });
+  }
+
+  let frameCount = 0;
+  const drawFrame = (tSec) => {
+    // Stepped dithered night sky bands (warm midnight slate — zero purple/indigo gradients)
+    const bands = ['#111012', '#171518', '#1d1a1c', '#24201f', '#2b2522'];
+    const bandH = Math.ceil(92 / bands.length);
+    for (let i = 0; i < bands.length; i++) {
+      ctx.fillStyle = bands[i];
+      ctx.fillRect(0, i * bandH, W, bandH);
+      // 1px checker dither seam
+      if (i > 0) {
+        ctx.fillStyle = bands[i - 1];
+        for (let x = 0; x < W; x += 2) {
+          ctx.fillRect(x, i * bandH, 1, 1);
+        }
+      }
+    }
+
+    // Crisp 1px stars
+    for (const s of stars) {
+      const blink = Math.floor(tSec * 2 + s.phase) % 5 !== 0;
+      ctx.fillStyle = blink ? '#d9cfb8' : '#7a7060';
+      ctx.fillRect(s.x, s.y, 1, 1);
+    }
+
+    // Harvest Pixel Moon (stepped octogonal disc, bone vellum tint)
+    const mx = 186;
+    const my = 26;
+    ctx.fillStyle = '#38312b';
+    ctx.fillRect(mx - 14, my - 10, 28, 20);
+    ctx.fillRect(mx - 10, my - 14, 20, 28);
+    ctx.fillStyle = '#eee4cf';
+    ctx.fillRect(mx - 10, my - 8, 20, 16);
+    ctx.fillRect(mx - 8, my - 10, 16, 20);
+    ctx.fillStyle = '#d4c6ab';
+    ctx.fillRect(mx - 5, my - 4, 4, 3);
+    ctx.fillRect(mx + 2, my + 2, 5, 3);
+
+    // Distant Mountain Ridge
+    ctx.fillStyle = '#181515';
+    for (let x = 0; x < W; x += 4) {
+      const mh = Math.floor(20 + Math.sin(x * 0.045) * 10 + Math.cos(x * 0.09) * 6);
+      ctx.fillRect(x, 96 - mh, 4, mh + 40);
+    }
+
+    // Pine Silhouette Canopy
+    ctx.fillStyle = '#12100f';
+    for (let x = 0; x < W; x += 12) {
+      const th = 22 + ((x * 13) % 16);
+      const base = 104;
+      ctx.fillRect(x + 4, base - th, 4, th);
+      ctx.fillRect(x + 2, base - th + 6, 8, th - 6);
+      ctx.fillRect(x, base - th + 12, 12, th - 12);
+    }
+
+    // Taisho Shrine Torii Gate Silhouette (Left Horizon)
+    const gx = 32;
+    const gy = 54;
+    ctx.fillStyle = '#5e2124';
+    ctx.fillRect(gx - 6, gy, 54, 4);     // Kasagi top lintel
+    ctx.fillRect(gx - 8, gy - 2, 58, 2); // Upturned eaves
+    ctx.fillRect(gx, gy + 9, 42, 3);     // Nuki lower tie beam
+    ctx.fillStyle = '#1c1514';
+    ctx.fillRect(gx + 5, gy + 4, 5, 52);  // Left pillar
+    ctx.fillRect(gx + 32, gy + 4, 5, 52); // Right pillar
+    ctx.fillStyle = '#c79a4b';
+    ctx.fillRect(gx + 19, gy + 4, 4, 5);  // Center brass plaque
+
+    // Flickering Stone Lanterns beside Torii (stepped 2-frame flicker)
+    const flick = Math.floor(tSec * 5) % 2;
+    for (const lx of [gx - 4, gx + 42]) {
+      ctx.fillStyle = '#2d2724';
+      ctx.fillRect(lx, 90, 6, 16);
+      ctx.fillRect(lx - 1, 88, 8, 2);
+      ctx.fillStyle = flick ? '#e8c374' : '#de7535';
+      ctx.fillRect(lx + 1, 91, 4, 4);
+    }
+
+    // Ground & Stepped Drifting Mist Strips
+    ctx.fillStyle = '#0e0c0b';
+    ctx.fillRect(0, 102, W, 33);
+    const mistShift = Math.floor(tSec * 6) % 48;
+    ctx.fillStyle = '#262220';
+    for (let i = -1; i < 6; i++) {
+      ctx.fillRect(i * 48 + mistShift, 98, 26, 2);
+      ctx.fillRect(i * 48 - mistShift + 24, 106, 32, 2);
+    }
+  };
+
+  drawFrame(0);
+  if (app.reducedMotion) return;
+
+  const loop = (now) => {
+    frameCount++;
+    if (frameCount % 6 === 0) {
+      drawFrame(now / 1000);
+    }
+    app.titleRafId = requestAnimationFrame(loop);
+  };
+  app.titleRafId = requestAnimationFrame(loop);
+}
+
+function stopTitleBackdrop() {
+  if (app.titleRafId !== null) {
+    cancelAnimationFrame(app.titleRafId);
+    app.titleRafId = null;
+  }
+}
+
 // ======================== AUTHENTICATION & SQLITE SAVE ========================
 function wireLoginEvents() {
   $('btn-fill-dsc').addEventListener('click', () => {
+    app.sound.unlock();
+    app.sound.play('ui_focus');
     $('uname').value = 'DSC';
     $('upass').value = '0216';
-    $('uname').focus();
+    $('btn-login').focus();
   });
 
   $('login-form').addEventListener('submit', async (e) => {
@@ -106,17 +263,17 @@ function wireLoginEvents() {
       });
       const data = await resp.json();
       if (!resp.ok) {
-        errEl.textContent = data.error || 'Login gagal.';
+        app.sound.play('ui_back');
+        errEl.textContent = data.error || 'Seal verification failed. Check username and password.';
         return;
       }
 
-      // Dynamically load compiled WASM module
       let wasmMod;
       try {
         wasmMod = await import('../pkg/game_wasm.js');
       } catch (impErr) {
         errEl.textContent =
-          'WASM belum dikompilasi. Jalankan: cd game_wasm && wasm-pack build --target web --out-dir ../public/pkg';
+          'WASM binary missing in public/pkg. Run: cd game_wasm && wasm-pack build --target web --out-dir ../public/pkg';
         console.error(impErr);
         return;
       }
@@ -130,11 +287,12 @@ function wireLoginEvents() {
       app.user = data;
       $('upass').value = '';
       app.lastState = JSON.parse(app.engine.get_render_state_json());
+      app.sound.play('ui_confirm');
 
       refreshHubUI();
       showView('hub');
     } catch (err) {
-      errEl.textContent = `Gagal terhubung ke server: ${err.message}`;
+      errEl.textContent = `Server unreachable: ${err.message}. Start backend via cd server && cargo run.`;
       console.error(err);
     } finally {
       btn.disabled = false;
@@ -158,28 +316,30 @@ async function saveToSqlite(toastElId) {
       app.user = null;
       closeAllModals();
       showView('login');
-      $('login-error').textContent = 'Sesi berakhir. Silakan login kembali.';
+      $('login-error').textContent = 'Session expired. Re-enter Slayer Mark and Seal Phrase.';
       return false;
     }
 
     if (!resp.ok) {
       const err = await resp.json().catch(() => ({}));
-      showToast(toastElId, err.error || 'Gagal menyimpan ke SQLite.', true);
+      showToast(toastElId, err.error || 'Failed to write Corps ledger to SQLite.', true);
       return false;
     }
 
-    showToast(toastElId, 'Progres tersimpan di server/game.db!');
+    app.sound.play('ui_confirm');
+    showToast(toastElId, 'Ledger saved to server/game.db.');
     return true;
   } catch (err) {
-    showToast(toastElId, `Error jaringan: ${err.message}`, true);
+    showToast(toastElId, `Network fault: ${err.message}`, true);
     return false;
   }
 }
 
-// ======================== HUB / LEVEL SELECT ========================
+// ======================== CORPS DISPATCH HUB (MASTER-DETAIL) ========================
 function wireHubEvents() {
   $('hub-btn-build').addEventListener('click', () => {
     app.sound.unlock();
+    app.sound.play('ui_confirm');
     openBuildModal();
   });
 
@@ -189,6 +349,8 @@ function wireHubEvents() {
   });
 
   $('hub-btn-logout').addEventListener('click', async () => {
+    app.sound.unlock();
+    app.sound.play('ui_back');
     await fetch('/api/logout', { method: 'POST' }).catch(() => {});
     stopLoop();
     app.engine = null;
@@ -202,65 +364,136 @@ function refreshHubUI() {
   if (!app.engine || !app.user) return;
   const save = JSON.parse(app.engine.get_save_payload_json());
   $('hub-username').textContent = app.user.username;
-  $('hub-level').textContent = save.player_level;
-  $('hub-kills').textContent = save.demons_slain;
-  $('hub-spotted').textContent = save.spotted_count;
+  $('hub-level').textContent = `${save.player_level}`;
+  $('hub-kills').textContent = `${save.demons_slain}`;
+  $('hub-spotted').textContent = `${save.spotted_count}`;
   $('hub-dist').textContent = `${Math.round(save.distance_walked)}px`;
-  $('hub-stage').textContent = save.highest_stage;
+  $('hub-stage').textContent = `Stage ${save.highest_stage}`;
 
-  const grid = $('level-grid');
-  grid.innerHTML = '';
+  renderLevelRoster(save);
+  renderLevelDossier(save);
+}
+
+function renderLevelRoster(save) {
+  const roster = $('level-roster');
+  roster.innerHTML = '';
 
   for (const lvl of LEVELS) {
-    const card = document.createElement('div');
-    card.className = `level-card ${lvl.playable ? 'playable' : 'locked'}`;
-    const tagsHtml = lvl.tags.map((t) => `<span class="tag">${t}</span>`).join('');
-
-    card.innerHTML = `
-      <div class="level-top">
-        <span class="level-num">Stage ${lvl.id} • ${lvl.mode}</span>
-        <span class="badge ${lvl.playable ? 'badge-live' : 'badge-soon'}">
-          ${lvl.playable ? 'PLAYABLE' : 'COMING SOON'}
-        </span>
+    const selected = lvl.id === app.selectedStageId;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.role = 'option';
+    row.setAttribute('aria-selected', selected ? 'true' : 'false');
+    row.className = `roster-row ${selected ? 'selected' : ''} ${lvl.playable ? '' : 'locked'}`;
+    row.innerHTML = `
+      <svg class="px-ico-sm roster-cursor" width="12" height="12"><use href="#ico-cursor" /></svg>
+      <svg class="px-ico ${lvl.playable ? 'accent-jade' : ''}" width="16" height="16">
+        <use href="${lvl.playable ? '#ico-seal' : '#ico-lock'}" />
+      </svg>
+      <div class="roster-name">
+        <span class="roster-stage-num">STAGE ${lvl.id}</span>
+        <strong>${lvl.name}</strong>
       </div>
-      <h3>${lvl.name}</h3>
-      <div class="level-sub">${lvl.subtitle}</div>
-      <p class="level-desc">${lvl.description}</p>
-      <div class="level-tags">${tagsHtml}</div>
-      <div class="level-footer"></div>
+      <span class="roster-mode">${lvl.mode}</span>
     `;
 
-    const footer = card.querySelector('.level-footer');
-    if (lvl.playable) {
-      const btnContinue = document.createElement('button');
-      btnContinue.className = 'btn btn-primary';
-      btnContinue.textContent =
-        save.distance_walked > 5 ? 'Mulai / Lanjutkan Posisi Tersimpan' : 'Mulai Misi Stage 1';
-      btnContinue.addEventListener('click', () => startStage(lvl.id, true));
+    row.addEventListener('click', () => {
+      app.sound.unlock();
+      if (app.selectedStageId !== lvl.id) {
+        app.selectedStageId = lvl.id;
+        app.sound.play('ui_focus');
+        renderLevelRoster(save);
+        renderLevelDossier(save);
+      }
+    });
 
-      const btnFresh = document.createElement('button');
-      btnFresh.className = 'btn btn-ghost';
-      btnFresh.textContent = 'Spawn Shrine';
-      btnFresh.title = 'Mulai dari pusat Moonlit Shrine';
-      btnFresh.addEventListener('click', () => startStage(lvl.id, false));
+    row.addEventListener('dblclick', () => {
+      if (lvl.playable) {
+        app.sound.play('ui_confirm');
+        startStage(lvl.id, true);
+      }
+    });
 
-      footer.appendChild(btnContinue);
-      footer.appendChild(btnFresh);
-    } else {
-      const btnLocked = document.createElement('button');
-      btnLocked.className = 'btn btn-ghost';
-      btnLocked.disabled = true;
-      btnLocked.textContent = `Terkunci (${lvl.mode})`;
-      footer.appendChild(btnLocked);
-    }
+    roster.appendChild(row);
+  }
+}
 
-    grid.appendChild(card);
+function renderLevelDossier(save) {
+  const lvl = LEVELS.find((l) => l.id === app.selectedStageId) || LEVELS[0];
+  const dossier = $('level-dossier');
+
+  const hazardsHtml =
+    lvl.hazards.length > 0
+      ? `<div class="hazard-table">${lvl.hazards
+          .map(
+            (h) => `
+          <div class="hazard-row">
+            <span class="hz-code">${h.code}</span>
+            <strong class="hz-name">${h.label}</strong>
+            <span class="hz-note">${h.note}</span>
+          </div>`
+          )
+          .join('')}</div>`
+      : '';
+
+  dossier.innerHTML = `
+    <div class="dossier-title-block">
+      <h2>STAGE ${lvl.id}: ${lvl.name.toUpperCase()}</h2>
+      <div class="dossier-sub">${lvl.subtitle}</div>
+    </div>
+
+    <div class="dossier-meta-grid">
+      <div class="dm-cell"><span>REGION</span><strong>${lvl.region}</strong></div>
+      <div class="dm-cell"><span>OBJECTIVE</span><strong>${lvl.mode}</strong></div>
+      <div class="dm-cell"><span>DISPATCH STATUS</span><strong class="${lvl.playable ? 'accent-jade' : ''}">${lvl.requirement}</strong></div>
+    </div>
+
+    <p class="dossier-desc">${lvl.description}</p>
+    ${hazardsHtml}
+    <div class="dossier-actions" id="dossier-actions"></div>
+  `;
+
+  const act = $('dossier-actions');
+  if (lvl.playable) {
+    const btnDeploy = document.createElement('button');
+    btnDeploy.type = 'button';
+    btnDeploy.className = 'px-btn px-btn-jade';
+    btnDeploy.innerHTML = `
+      <svg class="px-ico-sm" width="12" height="12"><use href="#ico-cursor" /></svg>
+      <span>${save.distance_walked > 5 ? 'Deploy from Saved Coordinates' : 'Deploy to Moonlit Forest'}</span>
+    `;
+    btnDeploy.addEventListener('click', () => {
+      app.sound.play('ui_confirm');
+      startStage(lvl.id, true);
+    });
+
+    const btnShrine = document.createElement('button');
+    btnShrine.type = 'button';
+    btnShrine.className = 'px-btn';
+    btnShrine.textContent = 'Deploy at Shrine Center';
+    btnShrine.addEventListener('click', () => {
+      app.sound.play('ui_confirm');
+      startStage(lvl.id, false);
+    });
+
+    act.appendChild(btnDeploy);
+    act.appendChild(btnShrine);
+  } else {
+    const btnLocked = document.createElement('button');
+    btnLocked.type = 'button';
+    btnLocked.className = 'px-btn';
+    btnLocked.disabled = true;
+    btnLocked.innerHTML = `
+      <svg class="px-ico" width="16" height="16"><use href="#ico-lock" /></svg>
+      <span>Dispatch Sealed (${lvl.requirement})</span>
+    `;
+    act.appendChild(btnLocked);
   }
 }
 
 function startStage(stageId, keepSavedPos) {
   app.sound.unlock();
-  closeAllModals();
+  closeAllModals(true);
   app.resultShown = false;
   app.inputMask = 0;
   app.attackHeld = false;
@@ -281,7 +514,6 @@ function startLoop() {
     app.lastFrameTime = now;
 
     if (app.engine && app.view === 'game') {
-      // Update world mouse coordinates using latest camera
       if (app.lastState) {
         const wx = app.lastState.cam_x + app.mouseScreen.x;
         const wy = app.lastState.cam_y + app.mouseScreen.y;
@@ -318,7 +550,7 @@ function stopLoop() {
   }
 }
 
-// ======================== INPUT HANDLING ========================
+// ======================== INPUT HANDLING (GAMEPLAY + FULL KEYBOARD MENU NAV) ========================
 function wireGameplayInputs() {
   const canvas = $('game-canvas');
 
@@ -337,9 +569,7 @@ function wireGameplayInputs() {
     app.sound.unlock();
     updateMousePos(e.clientX, e.clientY);
     app.attackHeld = true;
-    if (app.engine) {
-      app.engine.set_attack_state(true, true);
-    }
+    if (app.engine) app.engine.set_attack_state(true, true);
   });
   window.addEventListener('mouseup', (e) => {
     if (e.button === 0) app.attackHeld = false;
@@ -350,7 +580,7 @@ function wireGameplayInputs() {
     if (app.view === 'login') return;
     app.sound.unlock();
 
-    // Character & Skill Tree toggle (C or Tab)
+    // Global Build Modal toggle (C / Tab)
     if (e.code === 'KeyC' || e.code === 'Tab') {
       e.preventDefault();
       if (app.pauseModalOpen || app.resultShown) return;
@@ -359,7 +589,7 @@ function wireGameplayInputs() {
       return;
     }
 
-    // Pause / Close modal (Escape)
+    // Global Escape handler
     if (e.code === 'Escape') {
       e.preventDefault();
       if (app.buildModalOpen) {
@@ -371,14 +601,26 @@ function wireGameplayInputs() {
       return;
     }
 
-    // Vector Debug Overlay + Live Math HUD toggle (V)
+    // Build Modal keyboard traversal (1/2/3 tabs + directional nav + Enter confirm)
+    if (app.buildModalOpen) {
+      handleBuildModalKeys(e);
+      return;
+    }
+
+    // Hub Dispatch Roster keyboard traversal (Up/Down/W/S + Enter deploy)
+    if (app.view === 'hub') {
+      handleHubKeys(e);
+      return;
+    }
+
+    // Gameplay Vector Debug toggle (V)
     if (e.code === 'KeyV' && app.view === 'game') {
       e.preventDefault();
       toggleVectorDebug();
       return;
     }
 
-    if (app.view !== 'game' || app.buildModalOpen || app.pauseModalOpen || app.resultShown) return;
+    if (app.view !== 'game' || app.pauseModalOpen || app.resultShown) return;
 
     if (KEY_BITS[e.code]) {
       e.preventDefault();
@@ -386,9 +628,7 @@ function wireGameplayInputs() {
     } else if (e.code === 'KeyJ') {
       e.preventDefault();
       app.attackHeld = true;
-      if (!e.repeat && app.engine) {
-        app.engine.set_attack_state(true, true);
-      }
+      if (!e.repeat && app.engine) app.engine.set_attack_state(true, true);
     } else if (e.code === 'Space' || e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
       e.preventDefault();
       if (!e.repeat && app.engine) app.engine.trigger_dash();
@@ -415,75 +655,169 @@ function wireGameplayInputs() {
   });
 }
 
+function handleHubKeys(e) {
+  if (!app.engine) return;
+  const save = JSON.parse(app.engine.get_save_payload_json());
+  if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+    e.preventDefault();
+    app.selectedStageId = app.selectedStageId >= LEVELS.length ? 1 : app.selectedStageId + 1;
+    app.sound.play('ui_focus');
+    renderLevelRoster(save);
+    renderLevelDossier(save);
+  } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+    e.preventDefault();
+    app.selectedStageId = app.selectedStageId <= 1 ? LEVELS.length : app.selectedStageId - 1;
+    app.sound.play('ui_focus');
+    renderLevelRoster(save);
+    renderLevelDossier(save);
+  } else if (e.code === 'Enter') {
+    const lvl = LEVELS.find((l) => l.id === app.selectedStageId);
+    if (lvl && lvl.playable) {
+      e.preventDefault();
+      app.sound.play('ui_confirm');
+      startStage(lvl.id, true);
+    }
+  }
+}
+
+function handleBuildModalKeys(e) {
+  if (e.code === 'Digit1') {
+    e.preventDefault();
+    switchBuildTab('stats');
+    return;
+  }
+  if (e.code === 'Digit2') {
+    e.preventDefault();
+    switchBuildTab('skills');
+    return;
+  }
+  if (e.code === 'Digit3') {
+    e.preventDefault();
+    switchBuildTab('support');
+    return;
+  }
+
+  if (app.activeBuildTab === 'stats') {
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+      e.preventDefault();
+      app.focusedStatIdx = (app.focusedStatIdx + 1) % STATS_META.length;
+      app.sound.play('ui_focus');
+      refreshBuildModal();
+    } else if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+      e.preventDefault();
+      app.focusedStatIdx = (app.focusedStatIdx + STATS_META.length - 1) % STATS_META.length;
+      app.sound.play('ui_focus');
+      refreshBuildModal();
+    } else if (e.code === 'Enter' || e.code === 'Space') {
+      e.preventDefault();
+      if (app.engine.allocate_stat(app.focusedStatIdx)) {
+        app.sound.play('ui_upgrade');
+        refreshBuildModal();
+      }
+    }
+  } else if (app.activeBuildTab === 'skills') {
+    const nav = SKILL_NAV[app.selectedSkillId] || {};
+    let nextId = null;
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') nextId = nav.up;
+    else if (e.code === 'ArrowDown' || e.code === 'KeyS') nextId = nav.down;
+    else if (e.code === 'ArrowLeft' || e.code === 'KeyA') nextId = nav.left;
+    else if (e.code === 'ArrowRight' || e.code === 'KeyD') nextId = nav.right;
+
+    if (nextId) {
+      e.preventDefault();
+      app.selectedSkillId = nextId;
+      app.sound.play('ui_focus');
+      refreshBuildModal();
+    } else if (e.code === 'Enter') {
+      e.preventDefault();
+      const state = JSON.parse(app.engine.get_render_state_json());
+      const unlocked = new Set(state.skills.unlocked || [1]);
+      if (!unlocked.has(app.selectedSkillId)) {
+        if (app.engine.unlock_skill(app.selectedSkillId)) {
+          app.sound.play('level_up');
+          refreshBuildModal();
+          pulseEquipFlash($('skill-detail-box'));
+        }
+      } else {
+        const meta = getSkillById(app.selectedSkillId);
+        const slot = meta.type === 'ultimate' ? 2 : state.skills.equip_q === meta.id ? 1 : 0;
+        if (app.engine.equip_skill(meta.id, slot)) {
+          app.sound.play('ui_equip');
+          refreshBuildModal();
+          pulseEquipFlash($('skill-detail-box'));
+        }
+      }
+    }
+  }
+}
+
 // ======================== IN-GAME HUD & TELEMETRY ========================
 function toggleVectorDebug() {
+  app.sound.play('ui_focus');
   app.renderer.showVectors = !app.renderer.showVectors;
   $('math-hud').classList.toggle('hidden', !app.renderer.showVectors);
   $('hud-btn-vec').classList.toggle('active', app.renderer.showVectors);
 }
 
 function updateGameHud(s) {
-  // Top-left resource bars
   const hpPct = Math.max(0, Math.min(100, (s.hp / s.max_hp) * 100));
   const spPct = Math.max(0, Math.min(100, (s.sp / s.max_sp) * 100));
   const ultPct = Math.max(0, Math.min(100, s.ult));
   const expPct = Math.max(0, Math.min(100, (s.player_exp / Math.max(1, s.exp_to_next)) * 100));
 
   $('hud-hp-txt').textContent = `${Math.ceil(s.hp)} / ${Math.round(s.max_hp)}`;
-  $('hud-hp-fill').style.width = `${hpPct}%`;
+  $('hud-hp-fill').style.width = `${Math.round(hpPct)}%`;
   $('hud-sp-txt').textContent = `${Math.floor(s.sp)} / ${Math.round(s.max_sp)}`;
-  $('hud-sp-fill').style.width = `${spPct}%`;
+  $('hud-sp-fill').style.width = `${Math.round(spPct)}%`;
   $('hud-ult-txt').textContent = `${Math.floor(ultPct)}%`;
-  $('hud-ult-fill').style.width = `${ultPct}%`;
+  $('hud-ult-fill').style.width = `${Math.round(ultPct)}%`;
   $('hud-ult-fill').classList.toggle('ready', ultPct >= 100);
-  $('hud-exp-fill').style.width = `${expPct}%`;
-  $('hud-lvl').textContent = s.player_level;
+  $('hud-exp-fill').style.width = `${Math.round(expPct)}%`;
+  $('hud-lvl').textContent = `${s.player_level}`;
 
   const unspent = s.stat_points + s.skill_points;
   const ptsEl = $('hud-pts-alert');
   ptsEl.classList.toggle('hidden', unspent === 0);
   if (unspent > 0) {
-    ptsEl.textContent = `[C] +${s.stat_points}S / +${s.skill_points}K`;
+    ptsEl.textContent = `[C] +${s.stat_points}S +${s.skill_points}K`;
   }
 
-  // Top-center Dawn Countdown & Sun/Moon Arc
+  // Dawn Countdown & Stepped Pixel Horizon Marker (56x12 grid)
   const totalSec = Math.ceil(s.time_remaining);
   const mm = String(Math.floor(totalSec / 60)).padStart(2, '0');
   const ss = String(totalSec % 60).padStart(2, '0');
   $('hud-timer').textContent = `${mm}:${ss}`;
   $('hud-wave').textContent = `${s.wave}/4`;
-  $('hud-kills').textContent = s.run_kills;
+  $('hud-kills').textContent = `${s.run_kills}`;
 
   const p = s.dawn_progress;
   const orb = $('dawn-orb');
-  // Quadratic Bezier point along M 8 15 Q 55 -2 102 15
   const u = 1 - p;
-  const ox = u * u * 8 + 2 * u * p * 55 + p * p * 102;
-  const oy = u * u * 15 + 2 * u * p * -2 + p * p * 15;
-  orb.setAttribute('cx', ox.toFixed(1));
-  orb.setAttribute('cy', oy.toFixed(1));
-  orb.setAttribute('fill', p > 0.72 ? '#fbbf24' : p > 0.45 ? '#c4b5fd' : '#93c5fd');
+  const ox = Math.round(u * u * 3 + 2 * u * p * 26 + p * p * 49);
+  const oy = Math.round(u * u * 7 + 2 * u * p * -1 + p * p * 7);
+  orb.setAttribute('x', `${ox}`);
+  orb.setAttribute('y', `${Math.max(1, Math.min(8, oy))}`);
+  orb.setAttribute('fill', p > 0.72 ? '#e8c374' : p > 0.45 ? '#c49cb8' : '#9bc5d9');
 
   const phaseEl = $('hud-phase-label');
   if (p < 0.35) {
-    phaseEl.textContent = 'Midnight';
-    phaseEl.style.color = '#93c5fd';
+    phaseEl.textContent = 'MIDNIGHT';
+    phaseEl.style.color = '#9bc5d9';
   } else if (p < 0.7) {
-    phaseEl.textContent = 'Deep Night';
-    phaseEl.style.color = '#c4b5fd';
+    phaseEl.textContent = 'DEEP NIGHT';
+    phaseEl.style.color = '#c49cb8';
   } else if (p < 0.92) {
-    phaseEl.textContent = 'Pre-Dawn';
-    phaseEl.style.color = '#f9a8d4';
+    phaseEl.textContent = 'PRE-DAWN';
+    phaseEl.style.color = '#e09348';
   } else {
-    phaseEl.textContent = 'Sunrise!';
-    phaseEl.style.color = '#fde047';
+    phaseEl.textContent = 'SUNRISE';
+    phaseEl.style.color = '#e8c374';
   }
 
-  // Top-right spotted badge & level-up banner
   $('hud-spotted-badge').classList.toggle('hidden', !s.is_spotted);
   $('level-up-toast').classList.toggle('hidden', s.level_up_banner <= 0);
 
-  // Bottom Combat Action Bar
+  // Bottom Combat Bar
   $('slot-lmb').classList.toggle('rhythm-glow', s.rhythm_ready);
   $('pip-1').classList.toggle('on', s.combo_step >= 1);
   $('pip-2').classList.toggle('on', s.combo_step >= 2);
@@ -494,39 +828,39 @@ function updateGameHud(s) {
   updateSkillSlotUI('e', s.skills.equip_e, s.cd_e, s.sp, false, s.ult);
   updateSkillSlotUI('r', s.skills.equip_r, 0, s.sp, true, s.ult);
 
-  // Live Linear Algebra Telemetry HUD (when V is active)
+  // Live Linear Algebra Telemetry Slate [V]
   if (app.renderer.showVectors && s.telemetry) {
     const t = s.telemetry;
     $('mh-pos').textContent = `(${s.player_x.toFixed(1)}, ${s.player_y.toFixed(1)})`;
-    $('mh-vel').textContent = `(${t.player_vel[0].toFixed(1)}, ${t.player_vel[1].toFixed(1)}) | ${t.player_speed.toFixed(1)}`;
+    $('mh-vel').textContent = `(${t.player_vel[0].toFixed(0)}, ${t.player_vel[1].toFixed(0)}) | ${t.player_speed.toFixed(1)}`;
     $('mh-aim').textContent = `(${t.aim_dir[0].toFixed(2)}, ${t.aim_dir[1].toFixed(2)})`;
 
     const tileName = TILE_NAMES[t.current_tile] || 'Ground';
     const windStr =
       Math.hypot(t.wind_vec[0], t.wind_vec[1]) > 0.1
-        ? ` w=(${t.wind_vec[0].toFixed(0)},${t.wind_vec[1].toFixed(0)})`
+        ? ` w(${t.wind_vec[0].toFixed(0)},${t.wind_vec[1].toFixed(0)})`
         : '';
     $('mh-tile').textContent = tileName + windStr;
 
     if (t.nearest_demon_dist >= 0) {
-      $('mh-dist').textContent = `${t.nearest_demon_dist.toFixed(1)} px`;
+      $('mh-dist').textContent = `${t.nearest_demon_dist.toFixed(1)}px`;
       const dotEl = $('mh-dot');
-      dotEl.textContent = `${t.nearest_demon_dot.toFixed(2)} ${t.nearest_demon_in_los ? '≥' : '<'} ${t.nearest_demon_cos_threshold.toFixed(2)} ${t.nearest_demon_in_los ? '[LOS!]' : ''}`;
+      dotEl.textContent = `${t.nearest_demon_dot.toFixed(2)} ${t.nearest_demon_in_los ? '>=' : '<'} ${t.nearest_demon_cos_threshold.toFixed(2)} ${t.nearest_demon_in_los ? 'LOS' : ''}`;
       dotEl.className = `mh-val ${t.nearest_demon_in_los ? 'hot' : ''}`;
     } else {
-      $('mh-dist').textContent = 'None';
+      $('mh-dist').textContent = 'NONE';
       $('mh-dot').textContent = '-';
     }
 
     if (t.wall_contact_active) {
-      $('mh-proj').textContent = `n=(${t.last_wall_normal[0].toFixed(0)},${t.last_wall_normal[1].toFixed(0)}) proj=(${t.last_wall_proj[0].toFixed(1)},${t.last_wall_proj[1].toFixed(1)})`;
+      $('mh-proj').textContent = `n(${t.last_wall_normal[0].toFixed(0)},${t.last_wall_normal[1].toFixed(0)}) p(${t.last_wall_proj[0].toFixed(1)},${t.last_wall_proj[1].toFixed(1)})`;
       $('mh-slide').textContent = `(${t.last_wall_slide[0].toFixed(1)}, ${t.last_wall_slide[1].toFixed(1)})`;
     } else {
-      $('mh-proj').textContent = 'No wall contact';
+      $('mh-proj').textContent = 'CLEAR';
       $('mh-slide').textContent = '-';
     }
 
-    $('mh-meta').textContent = `${t.spotted_count} spots | ${t.active_opening_threads} threads | ${Math.round(t.distance_walked)}px`;
+    $('mh-meta').textContent = `${t.spotted_count} LOS  ${t.active_opening_threads} THR  ${Math.round(t.distance_walked)}px`;
   }
 }
 
@@ -550,7 +884,7 @@ function updateSkillSlotUI(key, skillId, cd, sp, isUlt, ultVal) {
   const meta = skillId ? getSkillById(skillId) : null;
   if (!meta) {
     iconEl.style.visibility = 'hidden';
-    labelEl.textContent = isUlt ? 'No ULT' : 'Empty';
+    labelEl.textContent = isUlt ? 'NONE' : 'EMPTY';
     if (!isUlt && costEl) costEl.textContent = '';
     slotEl.classList.remove('ult-ready');
     cdEl.classList.add('hidden');
@@ -560,7 +894,7 @@ function updateSkillSlotUI(key, skillId, cd, sp, isUlt, ultVal) {
   iconEl.style.visibility = 'visible';
   const url = app.assets.getSkillIconUrl(meta.id);
   if (iconEl.src !== url) iconEl.src = url;
-  labelEl.textContent = meta.short;
+  labelEl.textContent = meta.short.toUpperCase();
 
   if (isUlt) {
     const ready = ultVal >= 100;
@@ -573,43 +907,36 @@ function updateSkillSlotUI(key, skillId, cd, sp, isUlt, ultVal) {
     }
   } else {
     costEl.textContent = `${meta.sp}`;
-    costEl.style.color = sp >= meta.sp ? '#44d4ff' : '#fb7185';
+    costEl.style.color = sp >= meta.sp ? '#43a9c9' : '#eb5e67';
     updateSlotCooldown(`cd-${key}`, cd);
   }
 }
 
-// ======================== MODALS (BUILD, PAUSE, RESULT) ========================
+// ======================== MODALS (CORPS LEDGER, PAUSE, RESULT) ========================
 function wireHudAndModalEvents() {
   $('hud-btn-build').addEventListener('click', () => openBuildModal());
   $('hud-btn-vec').addEventListener('click', () => toggleVectorDebug());
   $('hud-btn-audio').addEventListener('click', () => {
     app.sound.unlock();
     app.sound.setMuted(!app.sound.muted);
-    $('hud-btn-audio').textContent = app.sound.muted ? 'SFX: OFF' : 'SFX: ON';
+    const useEl = $('hud-sfx-ico').querySelector('use');
+    useEl.setAttribute('href', app.sound.muted ? '#ico-sfx-off' : '#ico-sfx-on');
+    $('hud-sfx-txt').textContent = app.sound.muted ? 'OFF' : 'ON';
+    if (!app.sound.muted) app.sound.play('ui_focus');
   });
   $('hud-btn-save').addEventListener('click', () => saveToSqlite('hud-toast'));
   $('hud-btn-menu').addEventListener('click', () => openPauseModal());
 
-  // Clickable combat action bar slots
   $('slot-dash').addEventListener('click', () => app.engine && app.engine.trigger_dash());
   $('slot-q').addEventListener('click', () => app.engine && app.engine.trigger_skill_slot(0));
   $('slot-e').addEventListener('click', () => app.engine && app.engine.trigger_skill_slot(1));
   $('slot-r').addEventListener('click', () => app.engine && app.engine.trigger_skill_slot(2));
 
-  // Build Modal Tabs & Close
   $('btn-close-build').addEventListener('click', () => closeBuildModal());
-  document.querySelectorAll('.tab-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      app.activeBuildTab = btn.dataset.tab;
-      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b === btn));
-      $('tab-stats').classList.toggle('hidden', app.activeBuildTab !== 'stats');
-      $('tab-skills').classList.toggle('hidden', app.activeBuildTab !== 'skills');
-      $('tab-support').classList.toggle('hidden', app.activeBuildTab !== 'support');
-      refreshBuildModal();
-    });
+  document.querySelectorAll('.folder-tab').forEach((btn) => {
+    btn.addEventListener('click', () => switchBuildTab(btn.dataset.tab));
   });
 
-  // Pause Modal buttons
   $('btn-resume').addEventListener('click', () => closePauseModal());
   $('btn-pause-build').addEventListener('click', () => {
     $('pause-modal').classList.add('hidden');
@@ -618,24 +945,39 @@ function wireHudAndModalEvents() {
   });
   $('btn-pause-save').addEventListener('click', () => saveToSqlite('pause-msg'));
   $('btn-pause-hub').addEventListener('click', () => {
-    closeAllModals();
+    app.sound.play('ui_back');
+    closeAllModals(true);
     stopLoop();
     refreshHubUI();
     showView('hub');
   });
 
-  // Victory / Game Over Modal buttons
   $('btn-res-retry').addEventListener('click', () => {
+    app.sound.play('ui_confirm');
     $('result-modal').classList.add('hidden');
     startStage(1, false);
   });
   $('btn-res-save-hub').addEventListener('click', async () => {
     await saveToSqlite('res-msg');
-    closeAllModals();
+    closeAllModals(true);
     stopLoop();
     refreshHubUI();
     showView('hub');
   });
+}
+
+function switchBuildTab(tab) {
+  if (app.activeBuildTab !== tab) {
+    app.sound.play('ui_focus');
+  }
+  app.activeBuildTab = tab;
+  document.querySelectorAll('.folder-tab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.tab === tab);
+  });
+  $('tab-stats').classList.toggle('hidden', tab !== 'stats');
+  $('tab-skills').classList.toggle('hidden', tab !== 'skills');
+  $('tab-support').classList.toggle('hidden', tab !== 'support');
+  refreshBuildModal();
 }
 
 function openBuildModal() {
@@ -645,12 +987,14 @@ function openBuildModal() {
   app.attackHeld = false;
   if (app.view === 'game') app.engine.set_paused(true);
   $('build-modal').classList.remove('hidden');
+  app.sound.play('ui_focus');
   refreshBuildModal();
 }
 
 function closeBuildModal() {
   app.buildModalOpen = false;
   $('build-modal').classList.add('hidden');
+  app.sound.play('ui_back');
   if (app.engine && app.view === 'game' && !app.pauseModalOpen) {
     app.engine.set_paused(false);
   }
@@ -665,31 +1009,34 @@ function openPauseModal() {
   app.engine.set_paused(true);
   $('pause-msg').textContent = '';
   $('pause-modal').classList.remove('hidden');
+  app.sound.play('ui_focus');
 }
 
 function closePauseModal() {
   app.pauseModalOpen = false;
   $('pause-modal').classList.add('hidden');
+  app.sound.play('ui_back');
   if (app.engine && app.view === 'game' && !app.buildModalOpen) {
     app.engine.set_paused(false);
   }
 }
 
-function closeAllModals() {
+function closeAllModals(silent = false) {
   app.buildModalOpen = false;
   app.pauseModalOpen = false;
   $('build-modal').classList.add('hidden');
   $('pause-modal').classList.add('hidden');
   $('result-modal').classList.add('hidden');
   if (app.engine) app.engine.set_paused(false);
+  if (!silent) app.sound.play('ui_back');
 }
 
 function refreshBuildModal() {
   if (!app.engine) return;
   const state = JSON.parse(app.engine.get_render_state_json());
   app.lastState = state;
-  $('modal-stat-pts').textContent = state.stat_points;
-  $('modal-skill-pts').textContent = state.skill_points;
+  $('modal-stat-pts').textContent = `${state.stat_points}`;
+  $('modal-skill-pts').textContent = `${state.skill_points}`;
 
   if (app.activeBuildTab === 'stats') {
     renderStatsTab(state);
@@ -704,27 +1051,47 @@ function renderStatsTab(state) {
 
   for (const meta of STATS_META) {
     const val = state.stats[meta.key] || 0;
+    const focused = meta.idx === app.focusedStatIdx;
+    const metricsHtml = meta
+      .metrics(val)
+      .map(([k, v]) => `<span class="sm-pair">${k}<strong>${v}</strong></span>`)
+      .join('');
+
     const row = document.createElement('div');
-    row.className = 'stat-row';
+    row.className = `stat-line ${focused ? 'focused' : ''}`;
     row.innerHTML = `
+      <svg class="px-ico-sm stat-cursor" width="12" height="12"><use href="#ico-cursor" /></svg>
       <div>
-        <div class="stat-title" style="color:${meta.color};">
-          ${meta.name} <span class="stat-jp">(${meta.jp})</span>
+        <div class="stat-head">
+          <span class="stat-name" style="color:${meta.accent};">${meta.name.toUpperCase()}</span>
+          <span class="stat-jp">${meta.jp}</span>
         </div>
-        <div class="stat-effect">${meta.formatEffect(val)}</div>
+        <div class="stat-metrics">${metricsHtml}</div>
         <div class="stat-desc">${meta.desc}</div>
       </div>
-      <div class="stat-ctrl">
-        <span class="stat-val" style="color:${meta.color};">${val}</span>
-        <button class="btn btn-primary" ${state.stat_points <= 0 ? 'disabled' : ''}>+1</button>
+      <div class="stat-right">
+        <span class="stat-rank" style="color:${meta.accent};">${val}</span>
+        <button type="button" class="px-btn px-btn-jade" ${state.stat_points <= 0 ? 'disabled' : ''}>+1</button>
       </div>
     `;
-    row.querySelector('button').addEventListener('click', () => {
+
+    row.addEventListener('mouseenter', () => {
+      if (app.focusedStatIdx !== meta.idx) {
+        app.focusedStatIdx = meta.idx;
+        app.sound.play('ui_focus');
+        container.querySelectorAll('.stat-line').forEach((el, i) => el.classList.toggle('focused', i === meta.idx));
+      }
+    });
+
+    row.querySelector('button').addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      app.focusedStatIdx = meta.idx;
       if (app.engine.allocate_stat(meta.idx)) {
         app.sound.play('ui_upgrade');
         refreshBuildModal();
       }
     });
+
     container.appendChild(row);
   }
 }
@@ -737,67 +1104,72 @@ function renderSkillTreeTab(state) {
     const m = getSkillById(id);
     const isUnlocked = unlocked.has(id);
     const prereqOk = m.prereq === null || unlocked.has(m.prereq);
-    let eqTag = '';
-    if (state.skills.equip_q === id) eqTag = '<span class="equip-tag">Q</span>';
-    else if (state.skills.equip_e === id) eqTag = '<span class="equip-tag">E</span>';
-    else if (state.skills.equip_r === id) eqTag = '<span class="equip-tag" style="background:#d97706;">R</span>';
+    let stamp = '';
+    if (state.skills.equip_q === id) stamp = '<span class="bind-stamp">Q</span>';
+    else if (state.skills.equip_e === id) stamp = '<span class="bind-stamp">E</span>';
+    else if (state.skills.equip_r === id) stamp = '<span class="bind-stamp ult">R</span>';
 
     const classes = [
-      'skill-node',
+      'skill-cell',
       isUnlocked ? 'unlocked' : prereqOk ? '' : 'locked',
-      id === 8 ? 'ult-fire' : '',
+      id === 8 ? 'is-fire' : '',
       app.selectedSkillId === id ? 'selected' : '',
     ].join(' ');
 
     return `
-      <div class="${classes}" data-skill-id="${id}">
+      <button type="button" class="${classes}" data-skill-id="${id}">
         <img src="${app.assets.getSkillIconUrl(id)}" alt="${m.name}" />
-        <div class="skill-node-info">
-          <div class="skill-node-form">${m.form}</div>
-          <div class="skill-node-name">${m.short}</div>
+        <div class="sc-meta">
+          <div class="sc-form">${m.form}</div>
+          <div class="sc-name">${m.short}</div>
         </div>
-        ${eqTag}
-      </div>
+        ${stamp}
+      </button>
     `;
   };
 
-  const conn = (id) => `<div class="tree-connector ${unlocked.has(id) ? 'unlocked' : ''}"></div>`;
+  const stem = (id, fire = false) =>
+    `<div class="conduit-stem ${unlocked.has(id) ? (fire ? 'lit-fire' : 'lit') : ''}"></div>`;
 
   treeEl.innerHTML = `
-    <div style="font-size:10px;color:var(--border-gold);letter-spacing:0.12em;">WATER BREATHING ROOT</div>
+    <div class="tree-root-label">WATER BREATHING FOUNDATION</div>
     ${makeNode(1)}
-    <div class="branch-columns">
-      <div class="branch-col">
-        <div class="branch-head flow">Branch 1: Flow &amp; Mobility</div>
-        ${conn(1)}
+    <div class="branch-split">
+      <div class="branch-lane">
+        <div class="lane-title accent-water">FLOW AND MOBILITY</div>
+        ${stem(1)}
         ${makeNode(2)}
-        ${conn(2)}
+        ${stem(2)}
         ${makeNode(3)}
-        ${conn(3)}
+        ${stem(3)}
         ${makeNode(7)}
       </div>
-      <div class="branch-col">
-        <div class="branch-head burst">Branch 2: Tide &amp; Burst</div>
-        ${conn(1)}
+      <div class="branch-lane">
+        <div class="lane-title accent-fire">TIDE AND BURST</div>
+        ${stem(1)}
         ${makeNode(4)}
-        ${conn(4)}
+        ${stem(4)}
         ${makeNode(5)}
-        ${conn(5)}
+        ${stem(5)}
         ${makeNode(6)}
-        ${conn(6)}
+        ${stem(6, true)}
         ${makeNode(8)}
       </div>
     </div>
   `;
 
-  treeEl.querySelectorAll('.skill-node').forEach((node) => {
+  treeEl.querySelectorAll('.skill-cell').forEach((node) => {
     node.addEventListener('click', () => {
-      app.selectedSkillId = Number(node.dataset.skillId);
-      renderSkillTreeTab(state);
+      const id = Number(node.dataset.skillId);
+      if (app.selectedSkillId !== id) {
+        app.selectedSkillId = id;
+        app.sound.play('ui_focus');
+        renderSkillTreeTab(state);
+      }
     });
   });
 
-  // Detail Panel on Right
+  // Right Static Technique Scroll Dossier (always visible, never hover-only)
   const sel = getSkillById(app.selectedSkillId) || SKILLS_META[0];
   const isUnlocked = unlocked.has(sel.id);
   const prereqMeta = sel.prereq ? getSkillById(sel.prereq) : null;
@@ -805,71 +1177,85 @@ function renderSkillTreeTab(state) {
 
   const detail = $('skill-detail-box');
   detail.innerHTML = `
-    <div class="skill-detail-head">
+    <div class="sd-header">
       <img src="${app.assets.getSkillIconUrl(sel.id)}" alt="${sel.name}" />
       <div>
-        <div style="font-size:10px;color:${sel.color};text-transform:uppercase;">${sel.form}</div>
-        <div style="font-size:14px;font-weight:700;">${sel.name}</div>
+        <div class="sd-form" style="color:${sel.color};">${sel.form.toUpperCase()}</div>
+        <div class="sd-name">${sel.name}</div>
       </div>
     </div>
-    <p style="font-size:11.5px;color:#cbd5e1;line-height:1.5;">${sel.desc}</p>
-    <div style="font-size:11px;color:var(--text-muted);display:flex;flex-direction:column;gap:4px;">
-      <div>Tipe: <strong style="color:#f8fafc;">${sel.type === 'ultimate' ? 'Ultimate (Slot R — 100% ULT)' : 'Active Skill (Slot Q / E)'}</strong></div>
-      ${sel.type === 'active' ? `<div>Biaya SP: <strong style="color:#44d4ff;">${sel.sp} SP</strong> • Cooldown: <strong style="color:#f8fafc;">${sel.cd}s</strong></div>` : ''}
-      ${prereqMeta ? `<div>Prasyarat: <strong style="color:${prereqMet ? '#6ee7b7' : '#fb7185'};">${prereqMeta.form}: ${prereqMeta.short}</strong></div>` : ''}
+
+    <p class="sd-desc">${sel.desc}</p>
+
+    <div class="sd-specs">
+      <div>SLOT TYPE <strong>${sel.type === 'ultimate' ? 'ULTIMATE [R] 100% GAUGE' : 'ACTIVE FORM [Q / E]'}</strong></div>
+      ${sel.type === 'active' ? `<div>COST <strong>${sel.sp} SP</strong>  COOLDOWN <strong>${sel.cd}s</strong></div>` : ''}
+      ${prereqMeta ? `<div>REQUIRES <strong style="color:${prereqMet ? '#52b88d' : '#eb5e67'};">${prereqMeta.form}: ${prereqMeta.short}</strong></div>` : '<div>REQUIRES <strong style="color:#52b88d;">Starter Form</strong></div>'}
     </div>
-    <div id="skill-detail-actions" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;"></div>
+
+    <div id="skill-detail-actions" class="sd-actions"></div>
   `;
 
   const act = $('skill-detail-actions');
   if (!isUnlocked) {
     const btnUnlock = document.createElement('button');
-    btnUnlock.className = 'btn btn-primary';
+    btnUnlock.type = 'button';
+    btnUnlock.className = 'px-btn px-btn-jade';
     btnUnlock.disabled = !prereqMet || state.skill_points <= 0;
     btnUnlock.textContent = !prereqMet
-      ? 'Buka Prasyarat Dulu'
+      ? `Unlock ${prereqMeta.short} First`
       : state.skill_points <= 0
-        ? 'Butuh 1 Skill Point'
-        : 'Unlock Skill (1 Skill Pt)';
+        ? 'Requires 1 Skill Pt'
+        : 'Unlock Form (1 Skill Pt)';
     btnUnlock.addEventListener('click', () => {
       if (app.engine.unlock_skill(sel.id)) {
         app.sound.play('level_up');
         refreshBuildModal();
+        pulseEquipFlash($('skill-detail-box'));
       }
     });
     act.appendChild(btnUnlock);
   } else if (sel.type === 'ultimate') {
     const btnR = document.createElement('button');
-    btnR.className = 'btn btn-gold';
+    btnR.type = 'button';
+    btnR.className = 'px-btn px-btn-brass';
     btnR.disabled = state.skills.equip_r === sel.id;
-    btnR.textContent = state.skills.equip_r === sel.id ? 'Terpasang di Slot R' : 'Pasang ke Ultimate [R]';
+    btnR.textContent = state.skills.equip_r === sel.id ? 'Bound to Slot [R]' : 'Bind to Ultimate [R]';
     btnR.addEventListener('click', () => {
       if (app.engine.equip_skill(sel.id, 2)) {
-        app.sound.play('ui_upgrade');
+        app.sound.play('ui_equip');
         refreshBuildModal();
+        pulseEquipFlash($('skill-detail-box'));
+        pulseEquipFlash($('slot-r'));
       }
     });
     act.appendChild(btnR);
   } else {
     const btnQ = document.createElement('button');
-    btnQ.className = 'btn btn-cyan';
+    btnQ.type = 'button';
+    btnQ.className = 'px-btn px-btn-water';
     btnQ.disabled = state.skills.equip_q === sel.id;
-    btnQ.textContent = state.skills.equip_q === sel.id ? 'Terpasang di [Q]' : 'Pasang ke Slot [Q]';
+    btnQ.textContent = state.skills.equip_q === sel.id ? 'Bound to [Q]' : 'Bind to [Q]';
     btnQ.addEventListener('click', () => {
       if (app.engine.equip_skill(sel.id, 0)) {
-        app.sound.play('ui_upgrade');
+        app.sound.play('ui_equip');
         refreshBuildModal();
+        pulseEquipFlash($('skill-detail-box'));
+        pulseEquipFlash($('slot-q'));
       }
     });
 
     const btnE = document.createElement('button');
-    btnE.className = 'btn btn-cyan';
+    btnE.type = 'button';
+    btnE.className = 'px-btn px-btn-water';
     btnE.disabled = state.skills.equip_e === sel.id;
-    btnE.textContent = state.skills.equip_e === sel.id ? 'Terpasang di [E]' : 'Pasang ke Slot [E]';
+    btnE.textContent = state.skills.equip_e === sel.id ? 'Bound to [E]' : 'Bind to [E]';
     btnE.addEventListener('click', () => {
       if (app.engine.equip_skill(sel.id, 1)) {
-        app.sound.play('ui_upgrade');
+        app.sound.play('ui_equip');
         refreshBuildModal();
+        pulseEquipFlash($('skill-detail-box'));
+        pulseEquipFlash($('slot-e'));
       }
     });
 
@@ -881,44 +1267,42 @@ function renderSkillTreeTab(state) {
 function renderSupportTab() {
   const grid = $('support-grid');
   grid.innerHTML = '';
+
   for (const sup of SUPPORT_CORPS_PLACEHOLDERS) {
-    const card = document.createElement('div');
-    card.className = 'support-card';
-    card.style.borderTop = `2px solid ${sup.accent}`;
-    card.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong style="color:${sup.accent};font-size:13px;">${sup.name}</strong>
-        <span class="badge badge-soon">${sup.badge}</span>
+    const col = document.createElement('div');
+    col.className = 'support-col';
+    col.innerHTML = `
+      <div class="sup-head">
+        <span class="sup-name" style="color:${sup.accent};">${sup.name}</span>
+        <svg class="px-ico" width="16" height="16"><use href="#ico-lock" /></svg>
       </div>
-      <div style="font-size:11px;color:#f8fafc;">${sup.title}</div>
-      <p style="font-size:10.5px;color:var(--text-muted);line-height:1.45;flex:1;">${sup.desc}</p>
-      <div class="support-meta">
-        <span>Trigger: <strong>${sup.energyCost}</strong></span>
-        <span>Cooldown: <strong>${sup.cooldown}</strong></span>
-        <span>Support EXP: <strong>${sup.supportExp}</strong></span>
+      <div class="sup-art">${sup.art}</div>
+      <p class="sup-desc">${sup.desc}</p>
+      <div class="sup-hooks">
+        <span>STATUS <strong>${sup.status}</strong></span>
+        <span>TRIGGER <strong>${sup.energy}</strong></span>
+        <span>COOLDOWN <strong>${sup.cooldown}</strong></span>
+        <span>PROGRESS <strong>${sup.rank}</strong></span>
       </div>
     `;
-    grid.appendChild(card);
+    grid.appendChild(col);
   }
 }
 
 async function showResultModal(state) {
   const victory = state.stage_status === 1;
-  $('result-title').textContent = victory
-    ? 'FAJAR MENYINGSING — VICTORY!'
-    : 'GUGUR DALAM MALAM — GAME OVER';
-  $('result-title').style.color = victory ? '#fde047' : '#fb7185';
+  $('result-title').textContent = victory ? 'DAWN HAS ARRIVED' : 'FALLEN IN THE NIGHT';
+  $('result-title').style.color = victory ? '#e8c374' : '#eb5e67';
   $('result-desc').textContent = victory
-    ? 'Sinar matahari fajar menyapu Moonlit Forest dan membakar habis seluruh iblis yang tersisa! Stage 2 terbuka dalam progres akunmu.'
-    : 'HP Tanjiro mencapai 0 sebelum fajar tiba. Simpan level & statistik yang sudah didapat atau coba kembali!';
-  $('res-kills').textContent = state.run_kills;
-  $('res-lvl').textContent = state.player_level;
-  $('res-spotted').textContent = state.telemetry.spotted_count;
+    ? 'Morning sunlight swept Moonlit Forest and reduced every remaining demon to ash. Stage 2 flag recorded in Corps ledger.'
+    : 'HP reached 0 before sunrise. Save earned slayer rank and stats to SQLite or deploy a fresh run.';
+  $('res-kills').textContent = `${state.run_kills}`;
+  $('res-lvl').textContent = `${state.player_level}`;
+  $('res-spotted').textContent = `${state.telemetry.spotted_count}`;
   $('res-dist').textContent = `${Math.round(state.telemetry.distance_walked)} px`;
   $('res-msg').textContent = '';
   $('result-modal').classList.remove('hidden');
 
-  // Auto-save automatically upon Victory so progression & Highest Stage persist immediately!
   if (victory) {
     await saveToSqlite('res-msg');
   }

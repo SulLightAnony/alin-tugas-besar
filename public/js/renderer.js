@@ -708,41 +708,47 @@ export class GameRenderer {
       this.drawVectorDebugOverlay(ctx, state, camX, camY, S);
     }
 
-    // 3. Crisp Floating Combat Numbers & Skill Callouts
+    // 3. Crisp Pixel Floating Combat Numbers & Skill Callouts
     ctx.textAlign = 'center';
     for (const t of state.texts) {
-      const tx = (t.pos.x - camX) * S;
-      const ty = (t.pos.y - camY) * S;
+      const tx = Math.round((t.pos.x - camX) * S);
+      const ty = Math.round((t.pos.y - camY) * S);
       const alpha = Math.max(0, Math.min(1, t.life / t.max_life));
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.font = t.large ? 'bold 15px monospace' : 'bold 12px monospace';
-      ctx.strokeStyle = 'rgba(8, 10, 18, 0.92)';
-      ctx.lineWidth = 3.5;
-      ctx.strokeText(t.text, tx, ty);
+      ctx.font = t.large ? 'bold 14px Silkscreen, monospace' : 'bold 11px Silkscreen, monospace';
+      ctx.fillStyle = '#0d0b0a';
+      ctx.fillText(t.text, tx + 2, ty + 2);
       ctx.fillStyle = t.color;
       ctx.fillText(t.text, tx, ty);
       ctx.restore();
     }
 
-    // 4. Crisp Custom Aim Reticle at Mouse Cursor (pulses gold during rhythmic combo beat!)
+    // 4. Stepped Pixel-Bracket Aim Reticle (snaps outward 2px during rhythm combo window)
     if (mouseScreen && state.stage_status === 0 && !state.paused) {
-      const mx = mouseScreen.x * S;
-      const my = mouseScreen.y * S;
+      const mx = Math.round(mouseScreen.x * S);
+      const my = Math.round(mouseScreen.y * S);
+      const arm = state.rhythm_ready ? 10 : 8;
       const ringCol = state.rhythm_ready
-        ? '#ffd166'
+        ? '#e8c374'
         : state.hinokami_timer > 0
-          ? '#ff8c2b'
-          : '#7dcfff';
-      ctx.save();
-      ctx.strokeStyle = ringCol;
-      ctx.lineWidth = state.rhythm_ready ? 2.2 : 1.5;
-      ctx.beginPath();
-      ctx.arc(mx, my, state.rhythm_ready ? 10 : 8, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.fillStyle = '#ffffff';
-      ctx.fillRect(mx - 1.5, my - 1.5, 3, 3);
-      ctx.restore();
+          ? '#de7535'
+          : '#43a9c9';
+      ctx.fillStyle = '#0d0b0a';
+      ctx.fillRect(mx - 2, my - 2, 6, 6);
+      ctx.fillStyle = '#eee4cf';
+      ctx.fillRect(mx - 1, my - 1, 4, 4);
+
+      ctx.fillStyle = ringCol;
+      // Top-left, top-right, bottom-left, bottom-right 2px pixel brackets
+      ctx.fillRect(mx - arm, my - arm, 6, 2);
+      ctx.fillRect(mx - arm, my - arm, 2, 6);
+      ctx.fillRect(mx + arm - 4, my - arm, 6, 2);
+      ctx.fillRect(mx + arm, my - arm, 2, 6);
+      ctx.fillRect(mx - arm, my + arm, 6, 2);
+      ctx.fillRect(mx - arm, my + arm - 4, 2, 6);
+      ctx.fillRect(mx + arm - 4, my + arm, 6, 2);
+      ctx.fillRect(mx + arm, my + arm - 4, 2, 6);
     }
   }
 
@@ -752,7 +758,7 @@ export class GameRenderer {
     const tel = state.telemetry;
 
     ctx.save();
-    ctx.font = 'bold 10px monospace';
+    ctx.font = 'bold 10px Silkscreen, monospace';
 
     // A. Wind Zone Vector Fields w = (wx, wy)
     for (const z of this.mapData.wind_zones) {

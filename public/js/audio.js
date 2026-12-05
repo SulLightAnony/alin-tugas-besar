@@ -128,6 +128,26 @@ export class SoundEngine {
       case 'ui_upgrade':
         this.tone(t, 'triangle', 520, 780, 0.09, 0.16);
         break;
+      case 'ui_focus':
+        // Crisp hinoki wood tick on menu cursor traversal
+        this.tone(t, 'triangle', 340, 190, 0.032, 0.14);
+        this.noise(t, 0.018, 1250, 3.0, 0.08);
+        break;
+      case 'ui_equip':
+        // Metallic Nichirin latch + high ring on binding a Breathing Art
+        this.noise(t, 0.04, 2800, 3.5, 0.22);
+        this.tone(t, 'square', 660, 990, 0.055, 0.12);
+        this.tone(t + 0.035, 'triangle', 1320, 1760, 0.12, 0.16);
+        break;
+      case 'ui_confirm':
+        // Firm cedar seal stamp confirmation
+        this.tone(t, 'triangle', 220, 110, 0.06, 0.20);
+        this.tone(t + 0.03, 'triangle', 520, 698, 0.09, 0.15);
+        break;
+      case 'ui_back':
+        // Low muted wood thock on closing modal
+        this.tone(t, 'triangle', 260, 145, 0.055, 0.14);
+        break;
       case 'dawn_victory':
         [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((freq, i) => {
           this.tone(t + i * 0.11, 'triangle', freq, freq, 0.65, 0.22);
