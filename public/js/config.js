@@ -1,154 +1,17 @@
-// Data-Driven Game Registry for Demon Slayer Counterfeit
-// Diegetic Taisho Corps dispatch copy — digits only, zero middle dots, zero SaaS jargon.
-
-export const LEVELS = [
-  {
-    id: 1,
-    mapId: 'moonlit_forest',
-    name: 'Moonlit Forest',
-    subtitle: 'Survive Until Dawn',
-    mode: '180s Survival',
-    region: 'Mt. Sagiri Outskirts',
-    playable: true,
-    requirement: 'Open Dispatch',
-    description:
-      'Hold the Moonlit Shrine courtyard for 180 seconds until sunrise incinerates the horde. Expect Stalker, Feral, and Brute Demons prowling through Frozen Mist ice patches and Blood Demon Gust wind corridors.',
-    hazards: [
-      { code: 'TILE 1', label: 'Shrine Pillars & Pines', note: 'Solid wall collision via slide_along_wall' },
-      { code: 'TILE 2', label: 'Frozen Mist', note: 'Preserves inertia and interpolates velocity' },
-      { code: 'TILE 3', label: 'Blood Demon Gust', note: 'Adds constant external wind vector w' },
-    ],
-  },
-  {
-    id: 2,
-    mapId: 'wisteria_woods',
-    name: 'Wisteria Woods',
-    subtitle: 'Gather 8 Wisteria Bundles',
-    mode: 'Dusk Extraction',
-    region: 'Eastern Grove',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 1)',
-    description:
-      'Harvest 8 medicinal Wisteria bundles across the twilight canopy and return to the lantern gate before nightfall seals the forest.',
-    hazards: [],
-  },
-  {
-    id: 3,
-    mapId: 'mountain_shrine',
-    name: 'Mountain Shrine',
-    subtitle: 'Guard Nezuko Box',
-    mode: 'Shrine Defense',
-    region: 'North Ridge',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 2)',
-    description:
-      'Defend Nezuko cedar transport box on the shrine steps against 5 nocturnal waves while managing a shared perimeter.',
-    hazards: [],
-  },
-  {
-    id: 4,
-    mapId: 'final_selection',
-    name: 'Final Selection',
-    subtitle: 'Slay the Hand Demon',
-    mode: 'Boss Hunt',
-    region: 'Mt. Fujikasane',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 3)',
-    description:
-      'Confront the towering Hand Demon inside the Wisteria prison and sever its extended grasping arms through Opening Thread finishers.',
-    hazards: [],
-  },
-  {
-    id: 5,
-    mapId: 'asakusa_alleys',
-    name: 'Asakusa Alleys',
-    subtitle: 'Temari & Arrow Ambush',
-    mode: 'Vector Deflection',
-    region: 'Taisho District',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 4)',
-    description:
-      'Deflect rebounding Temari spheres using orthogonal vector reflection across narrow lantern-lit city corridors.',
-    hazards: [],
-  },
-  {
-    id: 6,
-    mapId: 'tsuzumi_mansion',
-    name: 'Tsuzumi Mansion',
-    subtitle: 'Shifting Tatami Rooms',
-    mode: 'Labyrinth Hunt',
-    region: 'Drummer Estate',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 5)',
-    description:
-      'Each tsuzumi drumbeat rotates room orientation by 90 degrees, shifting gravity and corridor axes mid-combat.',
-    hazards: [],
-  },
-  {
-    id: 7,
-    mapId: 'natagumo_foot',
-    name: 'Mt. Natagumo Foothills',
-    subtitle: 'Sever Puppeteer Threads',
-    mode: 'Escort & Hunt',
-    region: 'Spider Foothills',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 6)',
-    description:
-      'Cut taut silken puppet lines with precision Water Breathing arcs to free controlled Corps scouts.',
-    hazards: [],
-  },
-  {
-    id: 8,
-    mapId: 'natagumo_core',
-    name: 'Spider Forest Core',
-    subtitle: 'Dual Forest Wardens',
-    mode: 'Dual Mini-Boss',
-    region: 'Deep Canopy',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 7)',
-    description:
-      'Outmaneuver two coordinated spider guardians patrolling intersecting sight cones in dense midnight fog.',
-    hazards: [],
-  },
-  {
-    id: 9,
-    mapId: 'crimson_gorge',
-    name: 'Crimson Gorge',
-    subtitle: 'Blood Mist Gauntlet',
-    mode: 'Storm Surge',
-    region: 'Gorge Crossing',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 8)',
-    description:
-      'Advance against violent blood-wind currents pushing slayers toward gorge precipices.',
-    hazards: [],
-  },
-  {
-    id: 10,
-    mapId: 'lower_moon_citadel',
-    name: 'Lower Moon Peak',
-    subtitle: 'Boss: Lower Five Rui',
-    mode: 'Final Boss',
-    region: 'Mt. Natagumo Summit',
-    playable: false,
-    requirement: 'Sprint 2 Mission (Clear Stage 9)',
-    description:
-      'Break through crimson blood threads with awakened Hinokami Kagura before midnight consumes the summit.',
-    hazards: [],
-  },
-];
+// Data-Driven Game Registry for Demon Slayer Counterfeit 2.0 (100% English)
+// Mount Fujikasane Final Selection Forest — Stats, Breathing Arts & Support Hooks
 
 export const STATS_META = [
   {
     idx: 0,
     key: 'olfactory',
     name: 'Olfactory Sense',
-    jp: 'Indra Penciuman',
+    sub: 'Scent, Stealth & Crit',
     accent: '#4fb6d6',
-    desc: 'Widens scent-vector tracking radius, extends Opening Thread duration, and raises Critical Strike odds.',
+    desc: 'Widens scent-vector tracking radius, expands Stealth Red Thread corridor tolerance, and raises Critical Strike chance.',
     metrics: (pts) => [
       ['SCENT', `${220 + pts * 40}px`],
-      ['THREAD', `${(1.35 + pts * 0.2).toFixed(2)}s`],
+      ['THREAD', `${(20 + pts * 2.5).toFixed(1)}px`],
       ['CRIT', `${Math.min(65, 10 + pts * 4)}%`],
     ],
   },
@@ -156,10 +19,11 @@ export const STATS_META = [
     idx: 1,
     key: 'swordsmanship',
     name: 'Swordsmanship',
-    jp: 'Teknik Pedang',
+    sub: 'Attack Power (ATK)',
     accent: '#d9535c',
-    desc: 'Raises base Nichirin 3-Swing Combo damage and scales Water and Flame Breathing form multipliers.',
+    desc: 'Raises base ATK, Nichirin combo damage, Breathing skill ATK scaling, and posture break pressure.',
     metrics: (pts) => [
+      ['ATK', `${12 + pts * 3}`],
       ['SLASH', `${24 + pts * 5} DMG`],
       ['FORMS', `x${(1 + pts * 0.11).toFixed(2)}`],
     ],
@@ -168,67 +32,84 @@ export const STATS_META = [
     idx: 2,
     key: 'concentration',
     name: 'Total Concentration',
-    jp: 'Pernapasan',
+    sub: 'Breathing SP & ULT Duration',
     accent: '#5bc09c',
-    desc: 'Expands Max Breathing SP, accelerates SP recovery per second, and trims form cooldown timers.',
+    desc: 'Expands Max Breathing SP, speeds SP regeneration, lowers skill cooldowns, and extends Hinokami Kagura duration.',
     metrics: (pts) => {
       const cdr = Math.round((1 - Math.max(0.65, 1 / (1 + pts * 0.055))) * 100);
       return [
         ['MAX SP', `${100 + pts * 15}`],
-        ['REGEN', `${(16 + pts * 2.8).toFixed(1)}/s`],
         ['CDR', `-${cdr}%`],
+        ['ULT DUR', `+${(pts * 0.75).toFixed(2)}s`],
       ];
     },
   },
   {
     idx: 3,
     key: 'agility',
-    name: 'Agility',
-    jp: 'Kelincahan',
+    name: 'Footwork',
+    sub: 'Agility (AGI)',
     accent: '#98c362',
-    desc: 'Increases foot speed, 3-Swing Combo tempo, Breathing Dash velocity, and invulnerability window.',
+    desc: 'Increases movement speed, combo cadence, Breathing Dash velocity, and dash invulnerability frames.',
     metrics: (pts) => [
+      ['AGI', `${12 + pts * 3}`],
       ['MOVE', `${(98 + pts * 6.5).toFixed(0)}px/s`],
-      ['TEMPO', `+${(pts * 7.5).toFixed(0)}%`],
       ['IFRAME', `${(0.24 + pts * 0.015).toFixed(2)}s`],
     ],
   },
   {
     idx: 4,
     key: 'willpower',
-    name: 'Willpower',
-    jp: 'Tekad',
+    name: 'Steel Body',
+    sub: 'Defense & HP (DEF)',
     accent: '#e09348',
-    desc: 'Fortifies Max HP, dampens incoming demon strikes, and amplifies Ultimate Gauge generation.',
+    desc: 'Fortifies Max HP, increases Block DEF to curb posture loss, reduces direct damage, and boosts ULT gain.',
     metrics: (pts) => [
       ['MAX HP', `${100 + pts * 18}`],
-      ['GUARD', `${Math.min(40, pts * 4)}%`],
+      ['DEF', `${(10 + pts * 2.5).toFixed(1)}`],
       ['ULT', `x${(1 + pts * 0.12).toFixed(2)}`],
     ],
   },
 ];
+
+export const BREATH_ENDURANCE_META = {
+  id: 9,
+  type: 'passive',
+  form: 'Passive Mastery',
+  name: 'Breath Endurance',
+  short: 'Breath Endurance',
+  maxLevel: 5,
+  color: '#e8c374',
+  desc: 'Total Concentration Constant discipline. Each rank adds +1.8s to Hinokami Kagura duration, +1.4s to Constant Flux duration, and +8% Ultimate Gauge gain.',
+};
 
 export const SKILLS_META = [
   {
     id: 1,
     branch: 'root',
     type: 'active',
-    form: 'Form 1',
+    form: 'First Form',
     name: 'Water Surface Slash',
     short: 'Surface Slash',
+    sunName: 'Hinokami Kagura: Clear Blue Sky',
+    sunShort: 'Clear Blue Sky',
+    sunDesc: 'Full 360-degree fiery solar crescent (3.15x DMG, 4.2 Posture Break, Burn DoT, +40% ATK_skill).',
     sp: 18,
     cd: 3.4,
     prereq: null,
     color: '#4fb6d6',
-    desc: 'Deliver a wide 138-degree horizontal water cleave along cursor aim dealing 2.25x damage with heavy knockback.',
+    desc: 'Deliver a wide 138-degree horizontal water cleave along your aim vector dealing 2.25x damage with heavy knockback.',
   },
   {
     id: 2,
     branch: 'flow',
     type: 'active',
-    form: 'Form 2',
+    form: 'Second Form',
     name: 'Water Wheel',
     short: 'Water Wheel',
+    sunName: 'Hinokami Kagura: Raging Sun',
+    sunShort: 'Raging Sun',
+    sunDesc: 'Blazing twin-arc forward dash slash with i-frames, solar fire particles, and Burn DoT (+40% ATK_skill).',
     sp: 22,
     cd: 4.8,
     prereq: 1,
@@ -239,48 +120,57 @@ export const SKILLS_META = [
     id: 3,
     branch: 'flow',
     type: 'active',
-    form: 'Form 3',
+    form: 'Third Form',
     name: 'Flowing Dance',
     short: 'Flowing Dance',
+    sunName: 'Hinokami Kagura: Burning Bones, Summer Sun',
+    sunShort: 'Burning Bones',
+    sunDesc: 'Detonates a 360-degree flame vortex on cast and leaves scorching trails that ignite brushed demons for 6.8s.',
     sp: 28,
     cd: 8.5,
     prereq: 2,
     color: '#5bc09c',
-    desc: 'Gain +32% movement speed for 6.2s and launch piercing water crescents from every manual Nichirin swing.',
+    desc: 'Gain +32% movement speed for 6.2s and launch piercing water crescents from every Nichirin blade swing.',
   },
   {
     id: 7,
     branch: 'flow',
     type: 'ultimate',
-    form: 'Form 10 ULT',
+    form: 'Tenth Form ULT',
     name: 'Constant Flux',
     short: 'Constant Flux',
     sp: 0,
     cd: 0,
     prereq: 3,
     color: '#3ba7c9',
-    desc: 'Requires 100% ULT. Summon an orbiting Water Dragon for 7.2s that lashes nearby demons with +12% escalating combo damage per hit.',
+    desc: 'Requires 100% ULT. Summon an orbiting Water Dragon that lashes nearby demons with +12% escalating combo damage per hit. Duration scales with skill rank, Total Concentration, and Breath Endurance.',
   },
   {
     id: 4,
     branch: 'burst',
     type: 'active',
-    form: 'Form 4',
+    form: 'Fourth Form',
     name: 'Striking Tide',
     short: 'Striking Tide',
+    sunName: 'Hinokami Kagura: Fire Wheel',
+    sunShort: 'Fire Wheel',
+    sunDesc: 'Chain 3 wide-arc (160-210 deg) scorching solar spiral strikes inflicting heavy posture pressure and Burn DoT.',
     sp: 24,
     cd: 5.2,
     prereq: 1,
     color: '#4fb6d6',
-    desc: 'Chain 3 cascading directional water arcs toward cursor aim, widening reach with each sequential wave.',
+    desc: 'Chain 3 cascading directional water arcs toward your aim vector, widening reach with each sequential wave.',
   },
   {
     id: 5,
     branch: 'burst',
     type: 'active',
-    form: 'Form 6',
+    form: 'Sixth Form',
     name: 'Whirlpool',
     short: 'Whirlpool',
+    sunName: 'Hinokami Kagura: Solar Heat Haze',
+    sunShort: 'Solar Heat Haze',
+    sunDesc: 'Draws demons inward with a blazing flame cyclone before triggering an explosive 3.45x solar shockwave and Burn DoT.',
     sp: 30,
     cd: 7.2,
     prereq: 4,
@@ -291,14 +181,17 @@ export const SKILLS_META = [
     id: 6,
     branch: 'burst',
     type: 'active',
-    form: 'Form 8',
+    form: 'Eighth Form',
     name: 'Waterfall Basin',
     short: 'Waterfall Basin',
+    sunName: 'Hinokami Kagura: Beneficent Radiance',
+    sunShort: 'Beneficent Rad.',
+    sunDesc: 'Crushes an expanded 78px radius with an overhead solar slam dealing 4.2x damage, 5.8 Posture Shatter, and Burn DoT.',
     sp: 34,
     cd: 7.8,
     prereq: 5,
     color: '#477ec7',
-    desc: 'Crash a 3.1x damage water torrent ahead of Tanjiro, slowing demons by 50% for 3.2s and exposing Opening Threads.',
+    desc: 'Crash a 3.1x damage water torrent ahead of Tanjiro, slowing demons by 50% for 3.2s and shattering posture.',
   },
   {
     id: 8,
@@ -311,7 +204,7 @@ export const SKILLS_META = [
     cd: 0,
     prereq: 6,
     color: '#e07a38',
-    desc: 'Requires 100% ULT. Ignite blade in solar fire for 8.2s (+35% reach, +55% damage, Solar Burn DoT, warm firelight), ending in a 360-degree Solar Burst.',
+    desc: 'Requires 100% ULT. Ignite blade in Sun Breathing firelight, morphing ALL basic attacks AND equipped Active Skills into solar counterparts (+40% ATK_skill, Burn DoT), ending in a 360-degree Solar Burst. Duration scales with skill rank, Total Concentration, and Breath Endurance.',
   },
 ];
 
@@ -320,7 +213,7 @@ export const SUPPORT_CORPS_PLACEHOLDERS = [
     id: 'nezuko',
     name: 'Nezuko Kamado',
     art: 'Blood Demon Art: Exploding Blood',
-    status: 'Locked (Sprint 2)',
+    status: 'Locked (Story Arc)',
     accent: '#d96b8c',
     energy: '100 Energy',
     cooldown: '22.0s',
@@ -331,7 +224,7 @@ export const SUPPORT_CORPS_PLACEHOLDERS = [
     id: 'zenitsu',
     name: 'Zenitsu Agatsuma',
     art: 'Thunderclap and Flash',
-    status: 'Locked (Sprint 2)',
+    status: 'Locked (Story Arc)',
     accent: '#d6ae49',
     energy: '100 Energy',
     cooldown: '18.0s',
@@ -342,15 +235,37 @@ export const SUPPORT_CORPS_PLACEHOLDERS = [
     id: 'inosuke',
     name: 'Inosuke Hashibira',
     art: 'Beast Breathing: Crazy Cutting',
-    status: 'Locked (Sprint 2)',
+    status: 'Locked (Story Arc)',
     accent: '#5b93d6',
     energy: '100 Energy',
     cooldown: '20.0s',
     rank: 'Support LV 1 (0 / 100 EXP)',
-    desc: 'Charges the horde with twin serrated blades, taunting surrounding demons away from Tanjiro.',
+    desc: 'Charges into the fray with twin serrated blades, taunting surrounding demons away from Tanjiro.',
   },
 ];
 
 export function getSkillById(id) {
   return SKILLS_META.find((s) => s.id === id) || null;
+}
+
+export function getSkillLevel(skillsState, skillId) {
+  const levels = (skillsState && skillsState.levels) || {};
+  const raw = levels[skillId] ?? levels[String(skillId)];
+  if (skillId === 9) return Math.max(0, Math.min(5, Number(raw || 0)));
+  if (raw !== undefined && raw !== null) return Math.max(1, Math.min(5, Number(raw)));
+  const unlocked = (skillsState && skillsState.unlocked) || [];
+  return unlocked.includes(skillId) ? 1 : 0;
+}
+
+export function getSkillSpCost(skill, level = 1) {
+  if (!skill || skill.type !== 'active') return 0;
+  const lv = Math.max(1, Math.min(5, level));
+  return Math.round(Math.max(10, skill.sp - (lv - 1) * 1.5));
+}
+
+export function getSkillCd(skill, level = 1) {
+  if (!skill || skill.type !== 'active') return 0;
+  const lv = Math.max(1, Math.min(5, level));
+  const mult = Math.max(0.72, 1 - (lv - 1) * 0.07);
+  return Math.max(1.2, skill.cd * mult);
 }

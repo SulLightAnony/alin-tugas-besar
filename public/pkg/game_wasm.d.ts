@@ -4,59 +4,50 @@
 export class GameEngine {
     free(): void;
     [Symbol.dispose](): void;
-    /**
-     * Menambah 1 poin pada stat (0=Olfactory, 1=Swordsmanship, 2=Concentration, 3=Agility, 4=Willpower).
-     */
     allocate_stat(stat_idx: number): boolean;
-    /**
-     * Memasang skill yang sudah terbuka ke slot Q (0), E (1), atau Ultimate R (2).
-     */
     equip_skill(skill_id: number, slot: number): boolean;
     get_buffer_ptr(): number;
     get_distance_walked(): number;
-    /**
-     * Mengembalikan data peta statis (tilemap, zona angin, lentera, dan AABB dinding untuk WebGL2 shadows).
-     */
+    get_hinokami_duration(): number;
     get_map_init_json(): string;
     get_pos_x(): number;
     get_pos_y(): number;
     get_render_state_json(): string;
-    /**
-     * Mengekspor data progres saat ini untuk disimpan ke `/api/save` (SQLite).
-     */
     get_save_payload_json(): string;
     get_spotted_count(): bigint;
     is_spotted(): boolean;
-    /**
-     * Memuat seluruh data progres SQLite ke dalam WASM engine.
-     */
     load_profile_json(json: string): void;
     constructor(pos_x: number, pos_y: number);
     set_attack_state(held: boolean, just_pressed: boolean): void;
+    set_game_minutes(minutes: number): void;
+    set_guard_state(held: boolean, just_pressed: boolean): void;
+    set_heavy_attack_state(held: boolean, just_pressed: boolean): void;
     set_input(mask: number): void;
+    set_keybinds_json(json: string): void;
     set_mouse_world(wx: number, wy: number): void;
     set_paused(paused: boolean): void;
-    /**
-     * Memulai atau mereset Stage Level 1: Moonlit Forest (Survive Until Dawn).
-     */
-    start_stage(stage_id: number, keep_saved_pos: boolean): void;
-    /**
-     * Langkah simulasi utama dengan delta time (detik).
-     */
+    set_player_position(x: number, y: number): void;
+    set_ult(val: number): void;
+    start_stage(_stage_id: number, keep_saved_pos: boolean): void;
+    start_world(keep_saved_pos: boolean): void;
     step(dt_raw: number): void;
+    /**
+     * Lock-On Toggle (Section 5.5 — MMB / Tab)
+     */
+    toggle_lock_on(): void;
+    /**
+     * Context-aware F key (Section 4): prioritizes Parrying incoming threat > Consuming nearby Herb (when injured) > Block/Parry
+     */
+    trigger_context_f(held: boolean, just_pressed: boolean): void;
     trigger_dash(): void;
-    /**
-     * Memicu skill aktif pada slot Q (slot=0), E (slot=1), atau Ultimate R (slot=2).
-     */
+    trigger_interact(): boolean;
     trigger_skill_slot(slot: number): void;
-    /**
-     * Membuka skill di Skill Tree (ID 1..=8) dengan validasi prasyarat cabang.
-     */
     unlock_skill(skill_id: number): boolean;
-    /**
-     * Kompatibilitas API starter kit (`update()` tanpa argumen menggunakan 1/60 detik).
-     */
     update(): void;
+    /**
+     * Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5) or Breath Endurance mastery (ID 9, Lv. 0 -> Lv. 5)
+     */
+    upgrade_skill(skill_id: number): boolean;
 }
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -68,6 +59,7 @@ export interface InitOutput {
     readonly gameengine_equip_skill: (a: number, b: number, c: number) => number;
     readonly gameengine_get_buffer_ptr: (a: number) => number;
     readonly gameengine_get_distance_walked: (a: number) => number;
+    readonly gameengine_get_hinokami_duration: (a: number) => number;
     readonly gameengine_get_map_init_json: (a: number) => [number, number];
     readonly gameengine_get_pos_x: (a: number) => number;
     readonly gameengine_get_pos_y: (a: number) => number;
@@ -78,15 +70,26 @@ export interface InitOutput {
     readonly gameengine_load_profile_json: (a: number, b: number, c: number) => void;
     readonly gameengine_new: (a: number, b: number) => number;
     readonly gameengine_set_attack_state: (a: number, b: number, c: number) => void;
+    readonly gameengine_set_game_minutes: (a: number, b: number) => void;
+    readonly gameengine_set_guard_state: (a: number, b: number, c: number) => void;
+    readonly gameengine_set_heavy_attack_state: (a: number, b: number, c: number) => void;
     readonly gameengine_set_input: (a: number, b: number) => void;
+    readonly gameengine_set_keybinds_json: (a: number, b: number, c: number) => void;
     readonly gameengine_set_mouse_world: (a: number, b: number, c: number) => void;
     readonly gameengine_set_paused: (a: number, b: number) => void;
+    readonly gameengine_set_player_position: (a: number, b: number, c: number) => void;
+    readonly gameengine_set_ult: (a: number, b: number) => void;
     readonly gameengine_start_stage: (a: number, b: number, c: number) => void;
+    readonly gameengine_start_world: (a: number, b: number) => void;
     readonly gameengine_step: (a: number, b: number) => void;
+    readonly gameengine_toggle_lock_on: (a: number) => void;
+    readonly gameengine_trigger_context_f: (a: number, b: number, c: number) => void;
     readonly gameengine_trigger_dash: (a: number) => void;
+    readonly gameengine_trigger_interact: (a: number) => number;
     readonly gameengine_trigger_skill_slot: (a: number, b: number) => void;
     readonly gameengine_unlock_skill: (a: number, b: number) => number;
     readonly gameengine_update: (a: number) => void;
+    readonly gameengine_upgrade_skill: (a: number, b: number) => number;
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;

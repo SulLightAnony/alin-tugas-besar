@@ -12,7 +12,6 @@ export class GameEngine {
         wasm.__wbg_gameengine_free(ptr, 0);
     }
     /**
-     * Menambah 1 poin pada stat (0=Olfactory, 1=Swordsmanship, 2=Concentration, 3=Agility, 4=Willpower).
      * @param {number} stat_idx
      * @returns {boolean}
      */
@@ -21,7 +20,6 @@ export class GameEngine {
         return ret !== 0;
     }
     /**
-     * Memasang skill yang sudah terbuka ke slot Q (0), E (1), atau Ultimate R (2).
      * @param {number} skill_id
      * @param {number} slot
      * @returns {boolean}
@@ -45,7 +43,13 @@ export class GameEngine {
         return ret;
     }
     /**
-     * Mengembalikan data peta statis (tilemap, zona angin, lentera, dan AABB dinding untuk WebGL2 shadows).
+     * @returns {number}
+     */
+    get_hinokami_duration() {
+        const ret = wasm.gameengine_get_hinokami_duration(this.__wbg_ptr);
+        return ret;
+    }
+    /**
      * @returns {string}
      */
     get_map_init_json() {
@@ -90,7 +94,6 @@ export class GameEngine {
         }
     }
     /**
-     * Mengekspor data progres saat ini untuk disimpan ke `/api/save` (SQLite).
      * @returns {string}
      */
     get_save_payload_json() {
@@ -120,7 +123,6 @@ export class GameEngine {
         return ret !== 0;
     }
     /**
-     * Memuat seluruh data progres SQLite ke dalam WASM engine.
      * @param {string} json
      */
     load_profile_json(json) {
@@ -146,10 +148,38 @@ export class GameEngine {
         wasm.gameengine_set_attack_state(this.__wbg_ptr, held, just_pressed);
     }
     /**
+     * @param {number} minutes
+     */
+    set_game_minutes(minutes) {
+        wasm.gameengine_set_game_minutes(this.__wbg_ptr, minutes);
+    }
+    /**
+     * @param {boolean} held
+     * @param {boolean} just_pressed
+     */
+    set_guard_state(held, just_pressed) {
+        wasm.gameengine_set_guard_state(this.__wbg_ptr, held, just_pressed);
+    }
+    /**
+     * @param {boolean} held
+     * @param {boolean} just_pressed
+     */
+    set_heavy_attack_state(held, just_pressed) {
+        wasm.gameengine_set_heavy_attack_state(this.__wbg_ptr, held, just_pressed);
+    }
+    /**
      * @param {number} mask
      */
     set_input(mask) {
         wasm.gameengine_set_input(this.__wbg_ptr, mask);
+    }
+    /**
+     * @param {string} json
+     */
+    set_keybinds_json(json) {
+        const ptr0 = passStringToWasm0(json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.gameengine_set_keybinds_json(this.__wbg_ptr, ptr0, len0);
     }
     /**
      * @param {number} wx
@@ -165,32 +195,68 @@ export class GameEngine {
         wasm.gameengine_set_paused(this.__wbg_ptr, paused);
     }
     /**
-     * Memulai atau mereset Stage Level 1: Moonlit Forest (Survive Until Dawn).
-     * @param {number} stage_id
-     * @param {boolean} keep_saved_pos
+     * @param {number} x
+     * @param {number} y
      */
-    start_stage(stage_id, keep_saved_pos) {
-        wasm.gameengine_start_stage(this.__wbg_ptr, stage_id, keep_saved_pos);
+    set_player_position(x, y) {
+        wasm.gameengine_set_player_position(this.__wbg_ptr, x, y);
     }
     /**
-     * Langkah simulasi utama dengan delta time (detik).
+     * @param {number} val
+     */
+    set_ult(val) {
+        wasm.gameengine_set_ult(this.__wbg_ptr, val);
+    }
+    /**
+     * @param {number} _stage_id
+     * @param {boolean} keep_saved_pos
+     */
+    start_stage(_stage_id, keep_saved_pos) {
+        wasm.gameengine_start_stage(this.__wbg_ptr, _stage_id, keep_saved_pos);
+    }
+    /**
+     * @param {boolean} keep_saved_pos
+     */
+    start_world(keep_saved_pos) {
+        wasm.gameengine_start_world(this.__wbg_ptr, keep_saved_pos);
+    }
+    /**
      * @param {number} dt_raw
      */
     step(dt_raw) {
         wasm.gameengine_step(this.__wbg_ptr, dt_raw);
     }
+    /**
+     * Lock-On Toggle (Section 5.5 — MMB / Tab)
+     */
+    toggle_lock_on() {
+        wasm.gameengine_toggle_lock_on(this.__wbg_ptr);
+    }
+    /**
+     * Context-aware F key (Section 4): prioritizes Parrying incoming threat > Consuming nearby Herb (when injured) > Block/Parry
+     * @param {boolean} held
+     * @param {boolean} just_pressed
+     */
+    trigger_context_f(held, just_pressed) {
+        wasm.gameengine_trigger_context_f(this.__wbg_ptr, held, just_pressed);
+    }
     trigger_dash() {
         wasm.gameengine_trigger_dash(this.__wbg_ptr);
     }
     /**
-     * Memicu skill aktif pada slot Q (slot=0), E (slot=1), atau Ultimate R (slot=2).
+     * @returns {boolean}
+     */
+    trigger_interact() {
+        const ret = wasm.gameengine_trigger_interact(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
      * @param {number} slot
      */
     trigger_skill_slot(slot) {
         wasm.gameengine_trigger_skill_slot(this.__wbg_ptr, slot);
     }
     /**
-     * Membuka skill di Skill Tree (ID 1..=8) dengan validasi prasyarat cabang.
      * @param {number} skill_id
      * @returns {boolean}
      */
@@ -198,11 +264,17 @@ export class GameEngine {
         const ret = wasm.gameengine_unlock_skill(this.__wbg_ptr, skill_id);
         return ret !== 0;
     }
-    /**
-     * Kompatibilitas API starter kit (`update()` tanpa argumen menggunakan 1/60 detik).
-     */
     update() {
         wasm.gameengine_update(this.__wbg_ptr);
+    }
+    /**
+     * Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5) or Breath Endurance mastery (ID 9, Lv. 0 -> Lv. 5)
+     * @param {number} skill_id
+     * @returns {boolean}
+     */
+    upgrade_skill(skill_id) {
+        const ret = wasm.gameengine_upgrade_skill(this.__wbg_ptr, skill_id);
+        return ret !== 0;
     }
 }
 if (Symbol.dispose) GameEngine.prototype[Symbol.dispose] = GameEngine.prototype.free;

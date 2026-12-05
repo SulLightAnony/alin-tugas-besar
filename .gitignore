@@ -13,6 +13,7 @@ skills/
 target/
 game_wasm/target/
 server/target/
+docs/
 
 # 3. File database sementara (WAJIB sertakan server/game.db di .zip pengumpulan!)
 *.db

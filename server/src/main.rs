@@ -61,6 +61,7 @@ struct AuthRes {
     highest_stage: i64,
     stats_json: String,
     skills_json: String,
+    keybinds_json: String,
 }
 
 #[derive(Serialize)]
@@ -69,7 +70,7 @@ struct ErrRes {
 }
 
 fn default_map_id() -> String {
-    "moonlit_forest".to_string()
+    "mount_fujikasane".to_string()
 }
 
 fn default_one() -> i64 {
@@ -106,6 +107,8 @@ struct SaveReq {
     stats_json: String,
     #[serde(default = "default_json_obj")]
     skills_json: String,
+    #[serde(default = "default_json_obj")]
+    keybinds_json: String,
 }
 
 fn api_error(status: StatusCode, message: &str) -> ApiError {
@@ -121,7 +124,7 @@ fn internal_error(error: impl std::fmt::Display) -> ApiError {
     eprintln!("{error}");
     api_error(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "Terjadi kesalahan server.",
+        "Internal server error.",
     )
 }
 
@@ -226,11 +229,11 @@ fn seed_default_account(conn: &mut Connection) -> Result<(), Box<dyn std::error:
         )?;
         if let Some((user_id, _)) = find_user(conn, "DSC")? {
             conn.execute(
-                "INSERT OR IGNORE INTO player_saves (user_id, map_id) VALUES (?1, 'moonlit_forest')",
+                "INSERT OR IGNORE INTO player_saves (user_id, map_id) VALUES (?1, 'mount_fujikasane')",
                 [user_id],
             )?;
         }
-        println!("Akun default 'DSC' berhasil di-seed ke SQLite (Argon2id).");
+        println!("Seeded default Corps account 'DSC' (Argon2id).");
     }
     Ok(())
 }
@@ -320,7 +323,7 @@ fn authenticate(db: &Mutex<Connection>, req: AuthReq) -> Result<AuthRes, ApiErro
         Err(PasswordError::Password) => {
             return Err(api_error(
                 StatusCode::UNAUTHORIZED,
-                "Kata sandi untuk akun ini salah.",
+                "Incorrect password for this account.",
             ))
         }
         Err(error) => return Err(internal_error(error)),
@@ -328,7 +331,7 @@ fn authenticate(db: &Mutex<Connection>, req: AuthReq) -> Result<AuthRes, ApiErro
 
     let conn = lock(db)?;
     conn.execute(
-        "INSERT OR IGNORE INTO player_saves (user_id, map_id) VALUES (?1, 'moonlit_forest')",
+        "INSERT OR IGNORE INTO player_saves (user_id, map_id) VALUES (?1, 'mount_fujikasane')",
         [user_id],
     )
     .map_err(internal_error)?;
@@ -337,7 +340,7 @@ fn authenticate(db: &Mutex<Connection>, req: AuthReq) -> Result<AuthRes, ApiErro
         .query_row(
             "SELECT pos_x, pos_y, map_id, spotted_count, distance_walked, demons_slain,
                     player_level, player_exp, stat_points, skill_points, highest_stage,
-                    stats_json, skills_json
+                    stats_json, skills_json, keybinds_json
              FROM player_saves WHERE user_id = ?1",
             [user_id],
             |row| {
@@ -357,6 +360,7 @@ fn authenticate(db: &Mutex<Connection>, req: AuthReq) -> Result<AuthRes, ApiErro
                     highest_stage: row.get(10)?,
                     stats_json: row.get(11)?,
                     skills_json: row.get(12)?,
+                    keybinds_json: row.get(13)?,
                 })
             },
         )
@@ -373,7 +377,7 @@ async fn login_or_register(
     if req.username.trim().is_empty() || req.password.is_empty() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
-            "Nama pengguna dan kata sandi wajib diisi.",
+            "Username and password are required.",
         ));
     }
     let auth_state = Arc::clone(&state);
@@ -381,7 +385,7 @@ async fn login_or_register(
         let _permit = auth_state.auth_slots.try_acquire().map_err(|_| {
             api_error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Server sedang sibuk. Coba login lagi.",
+                "Server busy. Please retry sign-in.",
             )
         })?;
         authenticate(&auth_state.db, req)
@@ -452,7 +456,7 @@ async fn save_progress(
             .ok_or_else(|| {
                 api_error(
                     StatusCode::UNAUTHORIZED,
-                    "Sesi berakhir. Silakan login kembali.",
+                    "Session expired. Please sign in again.",
                 )
             })?
     };
@@ -473,8 +477,9 @@ async fn save_progress(
                  highest_stage = ?11,
                  stats_json = ?12,
                  skills_json = ?13,
+                 keybinds_json = ?14,
                  updated_at = CURRENT_TIMESTAMP
-             WHERE user_id = ?14",
+             WHERE user_id = ?15",
             params![
                 req.pos_x,
                 req.pos_y,
@@ -489,6 +494,7 @@ async fn save_progress(
                 req.highest_stage,
                 req.stats_json,
                 req.skills_json,
+                req.keybinds_json,
                 user_id
             ],
         )
@@ -496,7 +502,7 @@ async fn save_progress(
     if affected == 0 {
         return Err(api_error(
             StatusCode::NOT_FOUND,
-            "Progres tersimpan untuk akun ini tidak ditemukan.",
+            "Save record not found for this account.",
         ));
     }
     Ok("OK")

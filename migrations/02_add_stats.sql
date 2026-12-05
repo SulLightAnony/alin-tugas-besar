@@ -9,3 +9,4 @@ ALTER TABLE player_saves ADD COLUMN skill_points INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE player_saves ADD COLUMN highest_stage INTEGER NOT NULL DEFAULT 1;
 ALTER TABLE player_saves ADD COLUMN stats_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE player_saves ADD COLUMN skills_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE player_saves ADD COLUMN keybinds_json TEXT NOT NULL DEFAULT '{}';

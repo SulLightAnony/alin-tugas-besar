@@ -77,6 +77,65 @@ export class SoundEngine {
         this.playSlash(t, 1750, 210, 0.19, 0.42);
         this.tone(t, 'triangle', 420, 140, 0.16, 0.16);
         break;
+      case 'heavy_slash':
+        // Weighty heavy steel cleave (2.5x / 3.0x)
+        this.playSlash(t, 820, 150, 0.24, 0.48);
+        this.tone(t, 'sawtooth', 190, 62, 0.20, 0.24);
+        break;
+      case 'parry_clang':
+        // Crisp high-pitched Sekiro-style metallic CLANG! (sharp dual-harmonic steel ring)
+        this.noise(t, 0.055, 4200, 4.5, 0.36);
+        this.tone(t, 'triangle', 1568, 1480, 0.32, 0.30);
+        this.tone(t, 'sine', 2349, 2217, 0.38, 0.26);
+        this.tone(t + 0.01, 'square', 3136, 2960, 0.16, 0.14);
+        break;
+      case 'block_thud':
+        // Dull heavy guard impact thud
+        this.tone(t, 'triangle', 165, 58, 0.14, 0.36);
+        this.noise(t, 0.075, 780, 1.4, 0.28);
+        break;
+      case 'posture_break':
+        // Resonant guard shatter drop
+        this.noise(t, 0.16, 1900, 1.2, 0.34);
+        this.tone(t, 'sawtooth', 320, 58, 0.34, 0.32);
+        this.tone(t + 0.04, 'sine', 880, 440, 0.28, 0.16);
+        break;
+      case 'decapitate':
+        // High-velocity razor shear + deep cinematic severance thump
+        this.noiseSweep(t, 0.28, 3600, 480, 2.2, 0.44);
+        this.tone(t, 'sine', 2200, 660, 0.26, 0.24);
+        this.tone(t + 0.03, 'sawtooth', 120, 36, 0.42, 0.40);
+        break;
+      case 'struggle_clash':
+        // Metallic grinding spark on spam-click
+        this.noise(t, 0.04, 3400, 3.8, 0.24);
+        this.tone(t, 'square', 980, 1420, 0.06, 0.14);
+        break;
+      case 'stealth_snap':
+        // Taut red string snap when stepping outside Stealth Red Thread
+        this.tone(t, 'sawtooth', 1240, 340, 0.14, 0.24);
+        this.noise(t, 0.06, 2200, 2.5, 0.20);
+        break;
+      case 'herb_heal':
+        // Restorative bamboo/crystal triad chime
+        [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {
+          this.tone(t + i * 0.055, 'sine', freq, freq * 1.01, 0.22, 0.18);
+        });
+        break;
+      case 'teoni_roar':
+        // Deep distorted multi-arm demonic tremor roar
+        this.noiseSweep(t, 0.72, 160, 480, 1.1, 0.44);
+        this.tone(t, 'sawtooth', 98, 46, 0.70, 0.32);
+        this.tone(t + 0.04, 'square', 73, 38, 0.65, 0.22);
+        break;
+      case 'teoni_slam':
+        // Crushing dual-palm shockwave impact
+        this.tone(t, 'sawtooth', 135, 34, 0.35, 0.42);
+        this.noise(t, 0.22, 320, 0.9, 0.38);
+        break;
+      case 'lock_on':
+        this.tone(t, 'triangle', 740, 1110, 0.055, 0.14);
+        break;
       case 'rhythm_bonus':
         this.tone(t, 'sine', 1320, 1760, 0.12, 0.14);
         break;
