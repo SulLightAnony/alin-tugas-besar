@@ -32,15 +32,15 @@ export const STATS_META = [
     idx: 2,
     key: 'concentration',
     name: 'Total Concentration',
-    sub: 'Breathing SP & ULT Duration',
+    sub: 'Breathing SP & Cooldowns',
     accent: '#5bc09c',
-    desc: 'Expands Max Breathing SP, speeds SP regeneration, lowers skill cooldowns, and extends Hinokami Kagura duration.',
+    desc: 'Expands Max Breathing SP, accelerates Breathing SP recovery, and reduces active Breathing Art cooldowns.',
     metrics: (pts) => {
       const cdr = Math.round((1 - Math.max(0.65, 1 / (1 + pts * 0.055))) * 100);
       return [
         ['MAX SP', `${100 + pts * 15}`],
+        ['SP REGEN', `${(5.5 + pts * 1.1).toFixed(1)}/s`],
         ['CDR', `-${cdr}%`],
-        ['ULT DUR', `+${(pts * 0.75).toFixed(2)}s`],
       ];
     },
   },
@@ -72,16 +72,13 @@ export const STATS_META = [
   },
 ];
 
-export const BREATH_ENDURANCE_META = {
-  id: 9,
-  type: 'passive',
-  form: 'Passive Mastery',
-  name: 'Breath Endurance',
-  short: 'Breath Endurance',
-  maxLevel: 5,
-  color: '#e8c374',
-  desc: 'Total Concentration Constant discipline. Each rank adds +1.8s to Hinokami Kagura duration, +1.4s to Constant Flux duration, and +8% Ultimate Gauge gain.',
-};
+// Per-Ultimate duration scaling ONLY (global Breath Endurance passive removed per Section 4.4)
+export function getUltDuration(skillId, level = 1) {
+  const lv = Math.max(1, Math.min(5, level));
+  if (skillId === 7) return 5.0 + (lv - 1) * 1.4;
+  if (skillId === 8) return 8.0 + (lv - 1) * 2.0;
+  return 0;
+}
 
 export const SKILLS_META = [
   {
@@ -95,7 +92,7 @@ export const SKILLS_META = [
     sunShort: 'Clear Blue Sky',
     sunDesc: 'Full 360-degree fiery solar crescent (3.15x DMG, 4.2 Posture Break, Burn DoT, +40% ATK_skill).',
     sp: 18,
-    cd: 3.4,
+    cd: 13.4,
     prereq: null,
     color: '#4fb6d6',
     desc: 'Deliver a wide 138-degree horizontal water cleave along your aim vector dealing 2.25x damage with heavy knockback.',
@@ -111,7 +108,7 @@ export const SKILLS_META = [
     sunShort: 'Raging Sun',
     sunDesc: 'Blazing twin-arc forward dash slash with i-frames, solar fire particles, and Burn DoT (+40% ATK_skill).',
     sp: 22,
-    cd: 4.8,
+    cd: 14.8,
     prereq: 1,
     color: '#4fb6d6',
     desc: 'Spin forward along the normalized aim vector with active i-frames, slicing every demon caught in your path.',
@@ -127,7 +124,7 @@ export const SKILLS_META = [
     sunShort: 'Burning Bones',
     sunDesc: 'Detonates a 360-degree flame vortex on cast and leaves scorching trails that ignite brushed demons for 6.8s.',
     sp: 28,
-    cd: 8.5,
+    cd: 18.5,
     prereq: 2,
     color: '#5bc09c',
     desc: 'Gain +32% movement speed for 6.2s and launch piercing water crescents from every Nichirin blade swing.',
@@ -140,10 +137,10 @@ export const SKILLS_META = [
     name: 'Constant Flux',
     short: 'Constant Flux',
     sp: 0,
-    cd: 0,
+    cd: 10.0,
     prereq: 3,
     color: '#3ba7c9',
-    desc: 'Requires 100% ULT. Summon an orbiting Water Dragon that lashes nearby demons with +12% escalating combo damage per hit. Duration scales with skill rank, Total Concentration, and Breath Endurance.',
+    desc: 'Requires 100% ULT. Auto-locking omni-directional Water Dragon dash-slash assault: Tanjiro rapidly dashes back-and-forth slicing the locked demon with escalating high damage until it falls, then chains to the next target until duration expires. Upgrading this node increases Constant Flux duration (+1.4s/Lv) and damage.',
   },
   {
     id: 4,
@@ -156,7 +153,7 @@ export const SKILLS_META = [
     sunShort: 'Fire Wheel',
     sunDesc: 'Chain 3 wide-arc (160-210 deg) scorching solar spiral strikes inflicting heavy posture pressure and Burn DoT.',
     sp: 24,
-    cd: 5.2,
+    cd: 15.2,
     prereq: 1,
     color: '#4fb6d6',
     desc: 'Chain 3 cascading directional water arcs toward your aim vector, widening reach with each sequential wave.',
@@ -172,7 +169,7 @@ export const SKILLS_META = [
     sunShort: 'Solar Heat Haze',
     sunDesc: 'Draws demons inward with a blazing flame cyclone before triggering an explosive 3.45x solar shockwave and Burn DoT.',
     sp: 30,
-    cd: 7.2,
+    cd: 17.2,
     prereq: 4,
     color: '#5b93d6',
     desc: 'Generate a 360-degree vortex pulling demons inward along radial unit vectors before blasting them outward.',
@@ -188,7 +185,7 @@ export const SKILLS_META = [
     sunShort: 'Beneficent Rad.',
     sunDesc: 'Crushes an expanded 78px radius with an overhead solar slam dealing 4.2x damage, 5.8 Posture Shatter, and Burn DoT.',
     sp: 34,
-    cd: 7.8,
+    cd: 17.8,
     prereq: 5,
     color: '#477ec7',
     desc: 'Crash a 3.1x damage water torrent ahead of Tanjiro, slowing demons by 50% for 3.2s and shattering posture.',
@@ -201,10 +198,10 @@ export const SKILLS_META = [
     name: 'Hinokami Kagura: Dance',
     short: 'Hinokami Dance',
     sp: 0,
-    cd: 0,
+    cd: 10.0,
     prereq: 6,
     color: '#e07a38',
-    desc: 'Requires 100% ULT. Ignite blade in Sun Breathing firelight, morphing ALL basic attacks AND equipped Active Skills into solar counterparts (+40% ATK_skill, Burn DoT), ending in a 360-degree Solar Burst. Duration scales with skill rank, Total Concentration, and Breath Endurance.',
+    desc: 'Requires 100% ULT. Ignite blade in Sun Breathing firelight, empowering normal/heavy strikes and morphing equipped Active Skills (1, 2) into blazing Sun Breathing variants (+40% ATK_skill, Burn DoT), ending in a 360-degree Solar Burst. Upgrading this node increases Hinokami Kagura duration (+2.0s/Lv) and damage.',
   },
 ];
 

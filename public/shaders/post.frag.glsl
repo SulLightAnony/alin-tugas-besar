@@ -22,8 +22,48 @@ float sampleOcc(vec2 worldPos) {
   return texture(u_occluder, uv).r;
 }
 
+// Lightweight 2D procedural smooth value noise for drifting nighttime forest fog
+float hash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float valueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  float a = hash21(i);
+  float b = hash21(i + vec2(1.0, 0.0));
+  float c = hash21(i + vec2(0.0, 1.0));
+  float d = hash21(i + vec2(1.0, 1.0));
+  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float fbmFog(vec2 p) {
+  float v = valueNoise(p) * 0.62;
+  v += valueNoise(p * 2.15 + vec2(13.7, 7.1)) * 0.38;
+  return v;
+}
+
+// 4-Stop Post-06:00 Sunrise Grading Ramp:
+// Dark Indigo Night -> Deep Burnt Orange -> Warm Amber Dawn -> Soft Natural Golden Morning
+vec3 computeDawnGrade(float dp) {
+  vec3 nightGrade  = vec3(0.88, 0.94, 1.08);
+  vec3 orangeGrade = vec3(1.16, 0.78, 0.56);
+  vec3 amberGrade  = vec3(1.12, 0.94, 0.74);
+  vec3 goldGrade   = vec3(1.04, 0.99, 0.89);
+
+  if (dp < 0.34) {
+    return mix(nightGrade, orangeGrade, smoothstep(0.0, 0.34, dp));
+  } else if (dp < 0.68) {
+    return mix(orangeGrade, amberGrade, smoothstep(0.34, 0.68, dp));
+  }
+  return mix(amberGrade, goldGrade, smoothstep(0.68, 1.0, dp));
+}
+
 void main() {
-  // Smooth cinematic camera zoom-in (1.0 -> 1.22x during Clean Decapitation & Neck-Cutting Struggle)
+  // Smooth cinematic camera zoom-in (1.0 -> 1.22x during Execution, Struggle & Stealth Thread!)
   float zoom = max(1.0, u_camZoom);
   vec2 zUV = clamp((v_uv - 0.5) / zoom + 0.5, vec2(0.0), vec2(1.0));
 
@@ -35,12 +75,12 @@ void main() {
   vec2 worldPos = u_camPos + screenTopDown * u_viewSize;
   vec4 emCenter = texture(u_emissive, screenTopDown);
 
-  // Crisp multi-ring Emissive Bloom
+  // Crisp 2-ring Emissive Bloom (16 taps — razor-fast at 960x540 60 FPS!)
   vec3 bloom = emCenter.rgb * emCenter.a * 1.15;
-  float weights[3] = float[3](0.40, 0.22, 0.11);
-  float radii[3]   = float[3](1.5, 3.0, 5.2);
+  float weights[2] = float[2](0.44, 0.24);
+  float radii[2]   = float[2](2.0, 4.8);
 
-  for (int r = 0; r < 3; r++) {
+  for (int r = 0; r < 2; r++) {
     vec2 off = u_texelSize * radii[r];
     vec3 ringSum = vec3(0.0);
     ringSum += texture(u_emissive, screenTopDown + vec2( off.x,  0.0)).rgb;
@@ -54,15 +94,28 @@ void main() {
     bloom += (ringSum / 8.0) * weights[r];
   }
 
-  vec3 color = base + bloom * 0.85;
+  vec3 color = base + bloom * 0.82;
+
+  // Multi-Layered Drifting Nighttime Forest Fog / Mist (Section 3.4)
+  // Thickens eerie dark-indigo atmosphere at night, shifts to warm burnt-orange mist at early dawn, dissolves by morning
+  float fogLayerA = fbmFog(worldPos * 0.0095 + vec2(u_time * 0.09, u_time * 0.03));
+  float fogLayerB = fbmFog(worldPos * 0.0190 + vec2(-u_time * 0.06, u_time * 0.045));
+  float fogDensity = smoothstep(0.32, 0.86, fogLayerA * 0.62 + fogLayerB * 0.38);
+  float fogAmount = fogDensity * mix(0.26, 0.04, u_dawnProgress);
+  vec3 fogColor = mix(
+    vec3(0.11, 0.15, 0.24),
+    mix(vec3(0.58, 0.28, 0.15), vec3(0.88, 0.78, 0.62), smoothstep(0.32, 1.0, u_dawnProgress)),
+    smoothstep(0.0, 0.45, u_dawnProgress)
+  );
+  color = mix(color, fogColor, fogAmount);
 
   // Volumetric 2D Diagonal Sunbeams (God Rays) & Subtle Moonlight Shafts
   vec2 beamDir = normalize(mix(vec2(0.45, 0.89), vec2(-0.68, 0.73), u_dawnProgress));
   vec2 perpDir = vec2(-beamDir.y, beamDir.x);
   float stripeCoord = dot(worldPos * 1.12, perpDir);
 
-  float shaftA = smoothstep(0.38, 0.92, sin(stripeCoord * 0.038 + u_time * 0.14) * 0.5 + 0.5);
-  float shaftB = smoothstep(0.48, 0.96, sin(stripeCoord * 0.071 - 1.3 + u_time * 0.09) * 0.5 + 0.5);
+  float shaftA = smoothstep(0.40, 0.92, sin(stripeCoord * 0.038 + u_time * 0.14) * 0.5 + 0.5);
+  float shaftB = smoothstep(0.50, 0.96, sin(stripeCoord * 0.071 - 1.3 + u_time * 0.09) * 0.5 + 0.5);
   float shafts = clamp(shaftA * 0.65 + shaftB * 0.55, 0.0, 1.0);
 
   float gap = 1.0;
@@ -70,26 +123,28 @@ void main() {
   gap -= sampleOcc(worldPos - beamDir * 52.0) * 0.35;
   gap = clamp(gap, 0.15, 1.0);
 
-  float skyFade = mix(1.0, 0.42, screenTopDown.y);
-  float moonShaftAmt = (1.0 - u_dawnProgress) * 0.055;
-  float sunShaftAmt  = smoothstep(0.18, 1.0, u_dawnProgress) * 0.28;
+  float skyFade = mix(1.0, 0.40, screenTopDown.y);
+  float moonShaftAmt = (1.0 - u_dawnProgress) * 0.045;
+  float sunShaftAmt  = smoothstep(0.10, 0.95, u_dawnProgress) * 0.22;
+  vec3 sunShaftCol = mix(
+    vec3(0.95, 0.40, 0.16), // Deep burnt-orange early dawn shafts
+    vec3(1.00, 0.84, 0.54), // Soft natural golden morning shafts
+    smoothstep(0.25, 0.95, u_dawnProgress)
+  );
 
-  color += vec3(0.58, 0.74, 0.98) * (shafts * gap * skyFade * moonShaftAmt);
-  color += vec3(1.00, 0.82, 0.44) * (shafts * gap * skyFade * sunShaftAmt);
+  color += vec3(0.50, 0.68, 0.96) * (shafts * gap * skyFade * moonShaftAmt);
+  color += sunShaftCol * (shafts * gap * skyFade * sunShaftAmt);
 
-  // Dynamic Night-to-Dawn Color Grading
-  vec3 midnightGrade = vec3(0.93, 0.97, 1.08);
-  vec3 preDawnGrade  = vec3(1.03, 0.95, 1.06);
-  vec3 dawnGrade     = vec3(1.13, 1.03, 0.86);
-  vec3 grade = u_dawnProgress < 0.55
-    ? mix(midnightGrade, preDawnGrade, u_dawnProgress / 0.55)
-    : mix(preDawnGrade, dawnGrade, (u_dawnProgress - 0.55) / 0.45);
-  color *= grade;
+  // Dramatic 4-Stop Post-06:00 Sunrise Color Grading
+  color *= computeDawnGrade(u_dawnProgress);
 
-  float sunriseWash = smoothstep(0.55, 1.0, u_dawnProgress);
-  color += vec3(0.26, 0.15, 0.04) * sunriseWash * (1.0 - screenTopDown.y * 0.55);
+  // Restrained warm horizon glow during burnt-orange -> amber dawn (never overexposed!)
+  float orangePeak = sin(clamp(u_dawnProgress / 0.85, 0.0, 1.0) * 3.14159265);
+  color += vec3(0.18, 0.07, 0.02) * orangePeak * (1.0 - screenTopDown.y * 0.55);
+  float morningWash = smoothstep(0.58, 1.0, u_dawnProgress);
+  color += vec3(0.11, 0.08, 0.03) * morningWash * (1.0 - screenTopDown.y * 0.50);
 
-  // High-Contrast Desaturated / Crimson Cinematic Color Grading (ONLY during Decapitation & Struggle!)
+  // High-Contrast Desaturated / Crimson Cinematic Color Grading (ONLY during Decapitation, Struggle & Stealth Thread!)
   if (u_cinematicGrade > 0.01) {
     float luma = dot(color, vec3(0.299, 0.587, 0.114));
     float contrastLuma = clamp((luma - 0.5) * 1.32 + 0.5, 0.0, 1.0);
@@ -99,16 +154,18 @@ void main() {
     color = mix(color, cine, clamp(u_cinematicGrade * 0.86, 0.0, 0.88));
   }
 
-  // Subtle atmospheric framing vignette (NO full-screen red damage flash!)
+  // Strong Black Outer Vignette at Night -> smoothly opens up during Post-06:00 Sunrise (Section 3.4)
+  // Constricts peripheral screen borders into deep pure darkness at night (NO full-screen red damage flash!)
   vec2 centered = v_uv * 2.0 - 1.0;
-  float vigDist = dot(centered, centered);
-  float vigStrength = mix(0.36, 0.14, u_dawnProgress) + u_cinematicGrade * 0.20;
-  color *= 1.0 - vigDist * vigStrength;
+  float vigDist = dot(centered * vec2(1.06, 1.12), centered * vec2(1.06, 1.12));
+  float outerDark = smoothstep(0.28, 1.44, vigDist);
+  float vigMask = mix(1.0, 0.03, outerDark * clamp(mix(0.95, 0.22, u_dawnProgress) + u_cinematicGrade * 0.18, 0.0, 1.0));
+  color *= vigMask;
 
   // Crisp Execution / Dawn Victory flash
-  color = mix(color, vec3(0.96, 0.99, 1.0), clamp(u_hitFlash * 0.48, 0.0, 0.52));
+  color = mix(color, vec3(0.96, 0.98, 1.0), clamp(u_hitFlash * 0.44, 0.0, 0.48));
 
-  // Filmic tone curve
-  color = color / (color + vec3(0.18)) * 1.15;
+  // Soft filmic tone curve (prevents golden morning or firelight clipping/overexposure)
+  color = color / (color + vec3(0.20)) * 1.14;
   outColor = vec4(clamp(color, 0.0, 1.0), 1.0);
 }

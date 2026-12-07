@@ -22,7 +22,7 @@ float sampleOccluder(vec2 worldPos) {
   return texture(u_occluder, uv).r;
 }
 
-// 2D Raycasted Shadow march toward point light source through 128x128 tile occluder mask
+// Fast 2D Raycasted Shadow march toward point light source through 192x192 tile occluder mask (60 FPS)
 float computePointShadow(vec2 worldPos, vec2 lightPos, float dist) {
   if (dist < 10.0) return 1.0;
   vec2 dir = (lightPos - worldPos) / dist;
@@ -30,7 +30,7 @@ float computePointShadow(vec2 worldPos, vec2 lightPos, float dist) {
   float startT = selfOcc > 0.5 ? 14.0 : 5.0;
   if (startT >= dist) return 1.0;
 
-  const int STEPS = 28;
+  const int STEPS = 18;
   float stepLen = (dist - startT) / float(STEPS);
   float occluded = 0.0;
 
@@ -41,24 +41,40 @@ float computePointShadow(vec2 worldPos, vec2 lightPos, float dist) {
     if (occ > 0.5) {
       occluded += 1.0;
       if (occluded >= 2.0) {
-        return 0.16; // Soft moonlit shadow bounce
+        return 0.10; // Deep moody forest shadow occlusion
       }
     }
   }
-  return mix(1.0, 0.28, clamp(occluded * 0.5, 0.0, 1.0));
+  return mix(1.0, 0.20, clamp(occluded * 0.5, 0.0, 1.0));
 }
 
 // Short directional moonlight / sunrise shadow cast by forest trees & buildings
 float computeDirectionalShadow(vec2 worldPos, vec2 lightDir) {
   if (sampleOccluder(worldPos) > 0.5) return 1.0;
   float shadow = 0.0;
-  for (int s = 1; s <= 7; s++) {
-    vec2 p = worldPos + lightDir * (float(s) * 5.0);
+  for (int s = 1; s <= 6; s++) {
+    vec2 p = worldPos + lightDir * (float(s) * 5.5);
     if (sampleOccluder(p) > 0.5) {
-      shadow += 1.0 - float(s) * 0.10;
+      shadow += 1.0 - float(s) * 0.12;
     }
   }
-  return mix(1.0, 0.52, clamp(shadow * 0.42, 0.0, 1.0));
+  return mix(1.0, 0.42, clamp(shadow * 0.46, 0.0, 1.0));
+}
+
+// Dramatic 4-Stop Post-06:00 Sunrise Ambient Ramp (Section 3.4):
+// 0.00: Darker Indigo Night -> 0.34: Deep Burnt Orange -> 0.68: Warm Amber Dawn -> 1.00: Soft Natural Golden Morning
+vec3 computeAmbientRamp(float dp) {
+  vec3 nightIndigo   = vec3(0.10, 0.13, 0.22);
+  vec3 burntOrange   = vec3(0.56, 0.24, 0.12);
+  vec3 warmAmber     = vec3(0.86, 0.56, 0.30);
+  vec3 softGoldMorn  = vec3(0.95, 0.86, 0.69);
+
+  if (dp < 0.34) {
+    return mix(nightIndigo, burntOrange, smoothstep(0.0, 0.34, dp));
+  } else if (dp < 0.68) {
+    return mix(burntOrange, warmAmber, smoothstep(0.34, 0.68, dp));
+  }
+  return mix(warmAmber, softGoldMorn, smoothstep(0.68, 1.0, dp));
 }
 
 void main() {
@@ -69,41 +85,36 @@ void main() {
   vec2 screenTopDown = vec2(v_uv.x, 1.0 - v_uv.y);
   vec2 worldPos = u_camPos + screenTopDown * u_viewSize;
 
-  // Dynamic Night-to-Dawn Ambient:
-  // Readable moonlit indigo at night (00:00-04:30, never pitch black!) -> violet pre-dawn -> golden sunrise (06:00)
-  vec3 midnightAmb = vec3(0.24, 0.30, 0.46);
-  vec3 preDawnAmb  = vec3(0.46, 0.38, 0.56);
-  vec3 sunriseAmb  = vec3(1.04, 0.88, 0.66);
-
-  vec3 ambient = u_dawnProgress < 0.55
-    ? mix(midnightAmb, preDawnAmb, u_dawnProgress / 0.55)
-    : mix(preDawnAmb, sunriseAmb, (u_dawnProgress - 0.55) / 0.45);
+  // Darker Night -> Burnt Orange -> Warm Amber -> Soft Golden Morning ambient
+  vec3 ambient = computeAmbientRamp(u_dawnProgress);
 
   // Directional moonlight -> sunrise angle shifts smoothly across the forest floor
   vec2 skyDir = normalize(mix(vec2(-0.55, -0.83), vec2(0.76, -0.65), u_dawnProgress));
   float dirShadow = computeDirectionalShadow(worldPos, skyDir);
-  float dapple = 0.94 + 0.06 * sin(worldPos.x * 0.022 + worldPos.y * 0.014 + u_time * 0.45);
+  float dapple = 0.93 + 0.07 * sin(worldPos.x * 0.022 + worldPos.y * 0.014 + u_time * 0.42);
 
-  vec3 lightAccum = ambient * mix(0.68, 1.0, dirShadow) * dapple;
+  vec3 lightAccum = ambient * mix(0.58, 1.0, dirShadow) * dapple;
 
-  // Accumulate dynamic point lights (Stone/Wisteria Lanterns, slashes, Hinokami fire)
+  // Accumulate dynamic point lights (Stone/Wisteria Lanterns, Hinokami fire, slashes, brief yellow Parry Flashes)
   // Note: Tanjiro emits ZERO default light at night!
   for (int i = 0; i < MAX_LIGHTS; i++) {
     if (i >= u_lightCount) break;
     vec2 lPos = u_lightPosRad[i].xy;
     float lRad = u_lightPosRad[i].z;
     float lInt = u_lightPosRad[i].w;
-    float dist = length(worldPos - lPos);
-    if (dist < lRad) {
+    vec2 delta = worldPos - lPos;
+    float distSq = dot(delta, delta);
+    if (distSq < lRad * lRad) {
+      float dist = sqrt(distSq);
       float normD = dist / lRad;
       float atten = (1.0 - normD) * (1.0 - normD);
       float shadow = computePointShadow(worldPos, lPos, dist);
-      // Lantern light gently softens in full daylight while staying luminous at night
-      float dayDamp = mix(1.0, 0.42, u_dawnProgress);
+      // Lantern light stays dramatic in darker night and softens naturally in morning daylight
+      float dayDamp = mix(1.08, 0.36, u_dawnProgress);
       lightAccum += u_lightColor[i] * (atten * lInt * shadow * dayDamp);
     }
   }
 
-  vec3 lit = base.rgb * clamp(lightAccum, vec3(0.10), vec3(2.2));
+  vec3 lit = base.rgb * clamp(lightAccum, vec3(0.05), vec3(1.85));
   outColor = vec4(lit, 1.0);
 }

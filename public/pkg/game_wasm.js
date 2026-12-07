@@ -38,6 +38,13 @@ export class GameEngine {
     /**
      * @returns {number}
      */
+    get_constant_flux_duration() {
+        const ret = wasm.gameengine_get_constant_flux_duration(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
     get_distance_walked() {
         const ret = wasm.gameengine_get_distance_walked(this.__wbg_ptr);
         return ret;
@@ -139,6 +146,12 @@ export class GameEngine {
         this.__wbg_ptr = ret;
         GameEngineFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * Boss Death Checkpoint (Section 2.4): restart at 04:00 (1 in-game hour before Teoni appears!)
+     */
+    restart_before_boss() {
+        wasm.gameengine_restart_before_boss(this.__wbg_ptr);
     }
     /**
      * @param {boolean} held
@@ -268,7 +281,9 @@ export class GameEngine {
         wasm.gameengine_update(this.__wbg_ptr);
     }
     /**
-     * Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5) or Breath Endurance mastery (ID 9, Lv. 0 -> Lv. 5)
+     * Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5).
+     * Global passive Ultimate Duration node (ID 9) removed per Section 4.4 — upgrading Skill 7 or Skill 8
+     * directly increases ONLY that specific Ultimate's duration and power!
      * @param {number} skill_id
      * @returns {boolean}
      */

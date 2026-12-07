@@ -39,6 +39,10 @@
     "portrait_teoni_menacing":     { "path": "assets/portraits/teoni/menacing.png",     "frameWidth": 48, "frameHeight": 48, "frames": 1 },
     "portrait_teoni_enraged":      { "path": "assets/portraits/teoni/enraged.png",      "frameWidth": 48, "frameHeight": 48, "frames": 1 },
 
+    "portrait_support_nezuko":     { "path": "assets/portraits/support/nezuko.png",     "frameWidth": 48, "frameHeight": 48, "frames": 1 },
+    "portrait_support_zenitsu":    { "path": "assets/portraits/support/zenitsu.png",    "frameWidth": 48, "frameHeight": 48, "frames": 1 },
+    "portrait_support_inosuke":    { "path": "assets/portraits/support/inosuke.png",    "frameWidth": 48, "frameHeight": 48, "frames": 1 },
+
     "ui_skill_icons":          { "path": "assets/ui/skill_icons.png",                 "frameWidth": 24, "frameHeight": 24, "frames": 8 },
     "ui_cursor_arrow":         { "path": "assets/ui/cursor_arrow.png",                "frameWidth": 16, "frameHeight": 16, "frames": 1 },
     "ui_dialogue_frame":       { "path": "assets/ui/dialogue_frame.png",              "frameWidth": 64, "frameHeight": 64, "frames": 1 }

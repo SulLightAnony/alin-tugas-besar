@@ -1,7 +1,9 @@
-// Modular Drop-In AssetManager for Demon Slayer Counterfeit 2.0
-// Locked Pixel Grid Standard: 32x32 Character/Demon Frames, 16x16 World Tiles, 24x24 Skill Icons
+// Modular Drop-In AssetManager for Demon Slayer Counterfeit 2.5 (Update 2)
+// Locked Pixel Grid Standard: 64x64 Pre-Baked Gritty Procedural Tile Atlas, 3/4 Overhead Props,
+// 32x32 Character/Demon Frames, 16x16 World Logic Units, 24x24 Skill Icons
 
 export const TILE_SIZE = 16;
+export const TILE_TEX_SIZE = 64; // High-detail 64x64 px procedural tiles baked ONCE at startup!
 export const ENTITY_SPRITE_SIZE = 32;
 
 function createCanvas(w, h) {
@@ -18,10 +20,67 @@ function px(ctx, x, y, w, h, color) {
   ctx.fillRect(Math.floor(x), Math.floor(y), Math.floor(w), Math.floor(h));
 }
 
+// Fast deterministic integer hash & 2D smooth value noise for pre-baked 64x64 procedural pixel textures
+function hash2i(x, y, seed) {
+  let n = Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1442695041);
+  n = (n ^ (n >>> 13)) >>> 0;
+  n = Math.imul(n, 1274126177) >>> 0;
+  return ((n ^ (n >>> 16)) >>> 0) / 4294967295;
+}
+
+function tileableNoise2D(x, y, period, seed) {
+  const gx = ((x % period) + period) % period;
+  const gy = ((y % period) + period) % period;
+  const x0 = Math.floor(gx);
+  const y0 = Math.floor(gy);
+  const x1 = (x0 + 1) % period;
+  const y1 = (y0 + 1) % period;
+  const fx = gx - x0;
+  const fy = gy - y0;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const n00 = hash2i(x0, y0, seed);
+  const n10 = hash2i(x1, y0, seed);
+  const n01 = hash2i(x0, y1, seed);
+  const n11 = hash2i(x1, y1, seed);
+  const nx0 = n00 + (n10 - n00) * sx;
+  const nx1 = n01 + (n11 - n01) * sx;
+  return nx0 + (nx1 - nx0) * sy;
+}
+
+function fbmTileable(u, v, baseFreq, seed) {
+  let sum = 0;
+  let amp = 0.56;
+  let norm = 0;
+  let freq = baseFreq;
+  for (let o = 0; o < 3; o++) {
+    sum += tileableNoise2D(u * freq, v * freq, freq, seed + o * 97) * amp;
+    norm += amp;
+    amp *= 0.48;
+    freq *= 2;
+  }
+  return sum / norm;
+}
+
+function clampByte(v) {
+  return v < 0 ? 0 : v > 255 ? 255 : Math.round(v);
+}
+
+function lerpRgb(a, b, t) {
+  const k = t < 0 ? 0 : t > 1 ? 1 : t;
+  return [
+    clampByte(a[0] + (b[0] - a[0]) * k),
+    clampByte(a[1] + (b[1] - a[1]) * k),
+    clampByte(a[2] + (b[2] - a[2]) * k),
+  ];
+}
+
 export class AssetManager {
   constructor() {
     this.manifest = null;
     this.sheets = new Map();
+    this.props = new Map();
+    this.tileAtlas = null;
     this.iconUrls = new Map();
     this.portraitUrls = new Map();
     this.ready = false;
@@ -97,6 +156,10 @@ export class AssetManager {
     return this.portraitUrls.get(fallbackKey) || '';
   }
 
+  getSupportPortraitUrl(id) {
+    return this.portraitUrls.get(`portrait_support_${id}`) || '';
+  }
+
   buildProgrammaticAssets() {
     // Tanjiro 32x32 walk sheets (4 directions x 4 frames) + guard stance
     this.sheets.set('tanjiro_walk_down', this.makeTanjiroSheet('down'));
@@ -112,9 +175,11 @@ export class AssetManager {
     this.sheets.set('demon_brute', this.makeDemonSheet('brute'));
     this.sheets.set('boss_teoni', this.makeTeoniSheet());
 
-    // 16x16 Mount Fujikasane Tileset & Items
+    // 16x16 Compatibility Tileset + Pre-Baked 64x64 Gritty Dark-Fantasy Procedural Atlas & 3/4 Props
     this.sheets.set('tileset_forest', this.makeForestTileset());
     this.sheets.set('building_roof', this.makeRoofTile());
+    this.tileAtlas = this.buildProceduralTileAtlas64();
+    this.buildWorldPropSprites();
     this.sheets.set('herb_heal', this.makeHerbSprite());
 
     // Landmarks & Parallax Props
@@ -140,6 +205,13 @@ export class AssetManager {
     for (const emo of ['menacing', 'enraged']) {
       const key = `portrait_teoni_${emo}`;
       const sheet = this.makeTeoniPortrait(emo);
+      this.sheets.set(key, sheet);
+      this.portraitUrls.set(key, sheet.source.toDataURL());
+    }
+    // 3 Support Corps Portraits (Nezuko, Zenitsu, Inosuke — auto-upgraded if PNG exists in assets/portraits/support/)
+    for (const supId of ['nezuko', 'zenitsu', 'inosuke']) {
+      const key = `portrait_support_${supId}`;
+      const sheet = this.makeSupportPortrait(supId);
       this.sheets.set(key, sheet);
       this.portraitUrls.set(key, sheet.source.toDataURL());
     }
@@ -723,6 +795,86 @@ export class AssetManager {
     return { source: canvas, frameWidth: 48, frameHeight: 48, frames: 1, isCustom: false };
   }
 
+  // Expressive 48x48 Support Corps Portraits (Nezuko, Zenitsu, Inosuke) — rendered grayscale with padlock while locked!
+  makeSupportPortrait(id) {
+    const { canvas, ctx } = createCanvas(48, 48);
+    px(ctx, 0, 0, 48, 48, '#161414');
+    px(ctx, 2, 2, 44, 44, '#211d1c');
+
+    if (id === 'nezuko') {
+      // Pink Asanoha kimono & dark haori shoulders
+      px(ctx, 6, 36, 36, 12, '#221c20');
+      px(ctx, 16, 36, 16, 12, '#d87a96');
+      px(ctx, 18, 39, 12, 3, '#c93842');
+      // Flowing black hair with vermilion-orange tips
+      px(ctx, 8, 6, 32, 32, '#1a1418');
+      px(ctx, 6, 14, 36, 22, '#1a1418');
+      px(ctx, 7, 30, 8, 8, '#c96238');
+      px(ctx, 33, 30, 8, 8, '#c96238');
+      // Pink hair ribbon
+      px(ctx, 11, 10, 6, 4, '#f08aa8');
+      // Pale face + bright rose eyes + green bamboo muzzle
+      px(ctx, 14, 14, 20, 20, '#f5d8c6');
+      px(ctx, 16, 20, 5, 5, '#e86896');
+      px(ctx, 27, 20, 5, 5, '#e86896');
+      px(ctx, 17, 21, 2, 2, '#ffd6e6');
+      px(ctx, 28, 21, 2, 2, '#ffd6e6');
+      // Bamboo gag & red ribbon strap
+      px(ctx, 13, 28, 22, 2, '#b82e3b');
+      px(ctx, 17, 26, 14, 6, '#3e8c54');
+      px(ctx, 19, 27, 10, 2, '#62b878');
+    } else if (id === 'zenitsu') {
+      // Golden yellow triangle haori shoulders
+      px(ctx, 6, 36, 36, 12, '#d99e2b');
+      px(ctx, 12, 39, 5, 5, '#f2e8cf');
+      px(ctx, 31, 39, 5, 5, '#f2e8cf');
+      px(ctx, 18, 36, 12, 12, '#1b1f29');
+      // Blonde-to-orange layered bob hair
+      px(ctx, 9, 6, 30, 22, '#e8b938');
+      px(ctx, 8, 12, 32, 14, '#e8b938');
+      px(ctx, 9, 22, 6, 6, '#de7824');
+      px(ctx, 33, 22, 6, 6, '#de7824');
+      px(ctx, 15, 11, 18, 4, '#f4cf58');
+      // Face + thick brows + amber eyes
+      px(ctx, 14, 15, 20, 19, '#f5d4b8');
+      px(ctx, 16, 19, 5, 2, '#b07b1e');
+      px(ctx, 27, 19, 5, 2, '#b07b1e');
+      px(ctx, 16, 22, 5, 4, '#c48120');
+      px(ctx, 27, 22, 5, 4, '#c48120');
+      px(ctx, 17, 23, 2, 2, '#fff0b8');
+      px(ctx, 28, 23, 2, 2, '#fff0b8');
+      px(ctx, 21, 30, 6, 2, '#8a5244');
+    } else {
+      // Inosuke — iconic grey-beige wild boar mask + fur collar + emerald/blue eyes!
+      px(ctx, 6, 36, 36, 12, '#7d6854');
+      px(ctx, 12, 38, 24, 10, '#d8b496');
+      // Boar ears
+      px(ctx, 8, 5, 8, 9, '#7a7570');
+      px(ctx, 32, 5, 8, 9, '#7a7570');
+      px(ctx, 10, 7, 4, 5, '#c9938e');
+      px(ctx, 34, 7, 4, 5, '#c9938e');
+      // Fluffy boar head silhouette
+      px(ctx, 10, 10, 28, 26, '#8f8880');
+      px(ctx, 8, 14, 32, 18, '#9e978e');
+      px(ctx, 14, 12, 20, 20, '#b0a9a0');
+      // Fierce bright blue-cyan boar mask eyes
+      px(ctx, 14, 18, 6, 5, '#19222e');
+      px(ctx, 28, 18, 6, 5, '#19222e');
+      px(ctx, 15, 19, 4, 3, '#38bdf8');
+      px(ctx, 29, 19, 4, 3, '#38bdf8');
+      px(ctx, 16, 20, 2, 1, '#e0f7ff');
+      px(ctx, 30, 20, 2, 1, '#e0f7ff');
+      // Pinkish boar snout & nostrils + tusks
+      px(ctx, 18, 25, 12, 8, '#d99898');
+      px(ctx, 20, 27, 2, 3, '#4a2024');
+      px(ctx, 26, 27, 2, 3, '#4a2024');
+      px(ctx, 14, 28, 3, 5, '#f2eadc');
+      px(ctx, 31, 28, 3, 5, '#f2eadc');
+    }
+
+    return { source: canvas, frameWidth: 48, frameHeight: 48, frames: 1, isCustom: false };
+  }
+
   // Expressive 48x48 Teoni (Hand Demon) Pixel Portraits (menacing, enraged)
   makeTeoniPortrait(emotion) {
     const { canvas, ctx } = createCanvas(48, 48);
@@ -766,5 +918,719 @@ export class AssetManager {
     }
 
     return { source: canvas, frameWidth: 48, frameHeight: 48, frames: 1, isCustom: false };
+  }
+
+  // Expressive 48x48 Support Corps Portraits (Nezuko, Zenitsu, Inosuke) — rendered grayscale with padlock while locked!
+  makeSupportPortrait(id) {
+    const { canvas, ctx } = createCanvas(48, 48);
+    px(ctx, 0, 0, 48, 48, '#161414');
+    px(ctx, 2, 2, 44, 44, '#211d1c');
+
+    if (id === 'nezuko') {
+      // Pink Asanoha kimono & dark haori shoulders
+      px(ctx, 6, 36, 36, 12, '#221c20');
+      px(ctx, 16, 36, 16, 12, '#d87a96');
+      px(ctx, 18, 39, 12, 3, '#c93842');
+      // Flowing black hair with vermilion-orange tips
+      px(ctx, 8, 6, 32, 32, '#1a1418');
+      px(ctx, 6, 14, 36, 22, '#1a1418');
+      px(ctx, 7, 30, 8, 8, '#c96238');
+      px(ctx, 33, 30, 8, 8, '#c96238');
+      // Pink hair ribbon
+      px(ctx, 11, 10, 6, 4, '#f08aa8');
+      // Pale face + bright rose eyes + green bamboo muzzle
+      px(ctx, 14, 14, 20, 20, '#f5d8c6');
+      px(ctx, 16, 20, 5, 5, '#e86896');
+      px(ctx, 27, 20, 5, 5, '#e86896');
+      px(ctx, 17, 21, 2, 2, '#ffd6e6');
+      px(ctx, 28, 21, 2, 2, '#ffd6e6');
+      // Bamboo gag & red ribbon strap
+      px(ctx, 13, 28, 22, 2, '#b82e3b');
+      px(ctx, 17, 26, 14, 6, '#3e8c54');
+      px(ctx, 19, 27, 10, 2, '#62b878');
+    } else if (id === 'zenitsu') {
+      // Golden yellow triangle haori shoulders
+      px(ctx, 6, 36, 36, 12, '#d99e2b');
+      px(ctx, 12, 39, 5, 5, '#f2e8cf');
+      px(ctx, 31, 39, 5, 5, '#f2e8cf');
+      px(ctx, 18, 36, 12, 12, '#1b1f29');
+      // Blonde-to-orange layered bob hair
+      px(ctx, 9, 6, 30, 22, '#e8b938');
+      px(ctx, 8, 12, 32, 14, '#e8b938');
+      px(ctx, 9, 22, 6, 6, '#de7824');
+      px(ctx, 33, 22, 6, 6, '#de7824');
+      px(ctx, 15, 11, 18, 4, '#f4cf58');
+      // Face + thick brows + amber eyes
+      px(ctx, 14, 15, 20, 19, '#f5d4b8');
+      px(ctx, 16, 19, 5, 2, '#b07b1e');
+      px(ctx, 27, 19, 5, 2, '#b07b1e');
+      px(ctx, 16, 22, 5, 4, '#c48120');
+      px(ctx, 27, 22, 5, 4, '#c48120');
+      px(ctx, 17, 23, 2, 2, '#fff0b8');
+      px(ctx, 28, 23, 2, 2, '#fff0b8');
+      px(ctx, 21, 30, 6, 2, '#8a5244');
+    } else {
+      // Inosuke — iconic grey-beige wild boar mask + fur collar + emerald/blue eyes!
+      px(ctx, 6, 36, 36, 12, '#7d6854');
+      px(ctx, 12, 38, 24, 10, '#d8b496');
+      // Boar ears
+      px(ctx, 8, 5, 8, 9, '#7a7570');
+      px(ctx, 32, 5, 8, 9, '#7a7570');
+      px(ctx, 10, 7, 4, 5, '#c9938e');
+      px(ctx, 34, 7, 4, 5, '#c9938e');
+      // Fluffy boar head silhouette
+      px(ctx, 10, 10, 28, 26, '#8f8880');
+      px(ctx, 8, 14, 32, 18, '#9e978e');
+      px(ctx, 14, 12, 20, 20, '#b0a9a0');
+      // Fierce bright blue-cyan boar mask eyes
+      px(ctx, 14, 18, 6, 5, '#19222e');
+      px(ctx, 28, 18, 6, 5, '#19222e');
+      px(ctx, 15, 19, 4, 3, '#38bdf8');
+      px(ctx, 29, 19, 4, 3, '#38bdf8');
+      px(ctx, 16, 20, 2, 1, '#e0f7ff');
+      px(ctx, 30, 20, 2, 1, '#e0f7ff');
+      // Pinkish boar snout & nostrils + tusks
+      px(ctx, 18, 25, 12, 8, '#d99898');
+      px(ctx, 20, 27, 2, 3, '#4a2024');
+      px(ctx, 26, 27, 2, 3, '#4a2024');
+      px(ctx, 14, 28, 3, 5, '#f2eadc');
+      px(ctx, 31, 28, 3, 5, '#f2eadc');
+    }
+
+    return { source: canvas, frameWidth: 48, frameHeight: 48, frames: 1, isCustom: false };
+  }
+
+  // ===========================================================================
+  // UPDATE 2 (Section 3.2): PRE-BAKED 64x64 GRITTY PROCEDURAL TEXTURE ATLAS
+  // Baked ONCE at initialization into a single 512x256 offscreen canvas (zero per-frame cost!)
+  // Layout (8 cols x 4 rows of 64x64 tiles):
+  //   Row 0: [0..3] Forest Moss/Grass (4 variants), [4..6] Muddy Dirt Trail (3 variants), [7] Rain Puddle v0
+  //   Row 1: [0..1] Forest Root/Cliff Floor, [2..4] Frozen Lake Ice (3 variants), [5..6] Riverbed Water, [7] Rain Puddle v1
+  //   Row 2: [0..1] Interior Cedar Planks, [2] Bridge Horiz, [3] Bridge Vert, [4..7] Building Wall Textures (4 styles)
+  //   Row 3: [0..4] 5 Distinct Building Roofs (Wood Shingle, Ruined Kawara, Guardhouse Kawara, Thatch, Mossy Slate)
+  // ===========================================================================
+  drawAtlasTile(ctx, col, row, dx, dy, destSize, rot90 = 0, flipX = false, flipY = false) {
+    if (!this.tileAtlas) return;
+    const sx = col * TILE_TEX_SIZE;
+    const sy = row * TILE_TEX_SIZE;
+    if (rot90 === 0 && !flipX && !flipY) {
+      ctx.drawImage(this.tileAtlas, sx, sy, TILE_TEX_SIZE, TILE_TEX_SIZE, dx, dy, destSize, destSize);
+      return;
+    }
+    ctx.save();
+    ctx.translate(dx + destSize * 0.5, dy + destSize * 0.5);
+    if (rot90) ctx.rotate((rot90 & 3) * Math.PI * 0.5);
+    if (flipX || flipY) ctx.scale(flipX ? -1 : 1, flipY ? -1 : 1);
+    ctx.drawImage(
+      this.tileAtlas,
+      sx,
+      sy,
+      TILE_TEX_SIZE,
+      TILE_TEX_SIZE,
+      -destSize * 0.5,
+      -destSize * 0.5,
+      destSize,
+      destSize
+    );
+    ctx.restore();
+  }
+
+  drawPropSprite(ctx, kind, variant, worldX, worldY, flipX = false) {
+    const key = `prop_${kind}_${variant % 3}`;
+    const sp = this.props.get(key) || this.props.get(`prop_${kind}_0`);
+    if (!sp) return;
+    const dw = sp.worldW;
+    const dh = sp.worldH;
+    const dx = Math.round(worldX - dw * 0.5);
+    const dy = Math.round(worldY - sp.footWorldY);
+    if (flipX) {
+      ctx.save();
+      ctx.translate(Math.round(worldX), dy);
+      ctx.scale(-1, 1);
+      ctx.drawImage(sp.canvas, 0, 0, sp.canvas.width, sp.canvas.height, Math.round(-dw * 0.5), 0, dw, dh);
+      ctx.restore();
+    } else {
+      ctx.drawImage(sp.canvas, 0, 0, sp.canvas.width, sp.canvas.height, dx, dy, dw, dh);
+    }
+  }
+
+  buildProceduralTileAtlas64() {
+    const cols = 8;
+    const rows = 4;
+    const S = TILE_TEX_SIZE; // 64
+    const { canvas, ctx } = createCanvas(cols * S, rows * S);
+
+    const bakeCell = (col, row, fn) => {
+      const img = ctx.createImageData(S, S);
+      const data = img.data;
+      for (let y = 0; y < S; y++) {
+        for (let x = 0; x < S; x++) {
+          const rgba = fn(x, y, x / S, y / S);
+          const idx = (y * S + x) * 4;
+          data[idx + 0] = rgba[0];
+          data[idx + 1] = rgba[1];
+          data[idx + 2] = rgba[2];
+          data[idx + 3] = rgba[3] !== undefined ? rgba[3] : 255;
+        }
+      }
+      ctx.putImageData(img, col * S, row * S);
+    };
+
+    // --- Row 0, Cols 0..3: Gritty Damp Mount Fujikasane Forest Moss / Grass (4 variants) ---
+    for (let v = 0; v < 4; v++) {
+      const seed = 101 + v * 43;
+      bakeCell(v, 0, (x, y, u, vCoord) => {
+        const n = fbmTileable(u, vCoord, 4, seed);
+        const micro = hash2i(x, y, seed + 17);
+        const blade = hash2i(x >> 1, y, seed + 59);
+        const soil = fbmTileable(u, vCoord, 8, seed + 211);
+        let col;
+        if (soil < 0.27) {
+          // Damp pine-needle earth showing through moss
+          col = lerpRgb([22, 24, 19], [38, 36, 26], soil / 0.27);
+        } else if (n < 0.50) {
+          col = lerpRgb([23, 39, 30], [34, 56, 42], (n - 0.25) / 0.25);
+        } else {
+          col = lerpRgb([34, 56, 42], [49, 77, 54], (n - 0.50) / 0.50);
+        }
+        // Fine grass blade highlight & shadow pixel grain
+        const grain = (micro - 0.5) * 14 + (blade > 0.78 && (y & 1) === 0 ? 11 : blade < 0.16 ? -9 : 0);
+        col[0] = clampByte(col[0] + grain * 0.75);
+        col[1] = clampByte(col[1] + grain);
+        col[2] = clampByte(col[2] + grain * 0.65);
+        // Sparse fallen pale violet wisteria petals on variant 2 & 3
+        if (v >= 2 && micro > 0.9925) {
+          return [148, 126, 196, 255];
+        }
+        return [col[0], col[1], col[2], 255];
+      });
+    }
+
+    // --- Row 0, Cols 4..6: Gritty Damp Mountain Dirt & Gravel Trails (3 variants) ---
+    for (let v = 0; v < 3; v++) {
+      const seed = 311 + v * 53;
+      bakeCell(4 + v, 0, (x, y, u, vCoord) => {
+        const n = fbmTileable(u, vCoord, 4, seed);
+        const grit = fbmTileable(u, vCoord, 12, seed + 37);
+        const micro = hash2i(x, y, seed + 91);
+        let col = lerpRgb([46, 37, 29], [78, 63, 49], n);
+        // Damp dark mud crevices
+        if (grit < 0.30) {
+          col = lerpRgb([30, 24, 19], col, grit / 0.30);
+        } else if (grit > 0.78) {
+          // Embedded grey-ochre mountain gravel pebbles
+          col = lerpRgb(col, [108, 96, 82], (grit - 0.78) / 0.22);
+        }
+        // Subtle crisp grit speckle
+        const d = (micro - 0.5) * 16;
+        return [clampByte(col[0] + d), clampByte(col[1] + d * 0.9), clampByte(col[2] + d * 0.8), 255];
+      });
+    }
+
+    // --- Row 0 Col 7 & Row 1 Col 7: Walkable Rain Puddles (2 organic muddy reflective depressions) ---
+    for (let v = 0; v < 2; v++) {
+      const seed = 521 + v * 71;
+      bakeCell(7, v, (x, y, u, vCoord) => {
+        const cx = u - 0.5 + (v === 1 ? 0.04 : -0.03);
+        const cy = vCoord - 0.5 + (v === 1 ? -0.04 : 0.02);
+        const warp = (fbmTileable(u, vCoord, 4, seed) - 0.5) * 0.24;
+        const dist = Math.hypot(cx * 1.08, cy * 1.16) + warp;
+        const micro = (hash2i(x, y, seed + 13) - 0.5) * 12;
+        if (dist < 0.36) {
+          // Deep glossy dark puddle water surface (reflection pass overlays cleanly on top!)
+          const depth = 1.0 - dist / 0.36;
+          const c = lerpRgb([24, 34, 44], [12, 20, 32], depth);
+          const rimHighlight = dist > 0.31 ? 14 : 0;
+          return [clampByte(c[0] + rimHighlight), clampByte(c[1] + rimHighlight), clampByte(c[2] + rimHighlight + 6), 255];
+        }
+        // Wet darkened mud collar transitioning cleanly into damp forest dirt
+        const collar = Math.max(0, Math.min(1, (dist - 0.36) / 0.14));
+        const c = lerpRgb([29, 25, 21], [54, 45, 36], collar);
+        return [clampByte(c[0] + micro), clampByte(c[1] + micro), clampByte(c[2] + micro * 0.8), 255];
+      });
+    }
+
+    // --- Row 1, Cols 0..1: Solid Forest Root Soil & Cracked Cliff Floor (sits under 3/4 trees & rocks) ---
+    for (let v = 0; v < 2; v++) {
+      const seed = 641 + v * 59;
+      bakeCell(v, 1, (x, y, u, vCoord) => {
+        const n = fbmTileable(u, vCoord, 4, seed);
+        const root = Math.abs(Math.sin((u * 3.0 + n * 1.8) * Math.PI));
+        const micro = (hash2i(x, y, seed + 23) - 0.5) * 14;
+        let col = lerpRgb([14, 21, 18], [26, 38, 31], n);
+        if (root < 0.14) {
+          // Dark gnarled root ridge
+          col = lerpRgb([28, 22, 18], [44, 34, 26], root / 0.14);
+        }
+        return [clampByte(col[0] + micro), clampByte(col[1] + micro), clampByte(col[2] + micro * 0.9), 255];
+      });
+    }
+
+    // --- Row 1, Cols 2..4: Semi-Translucent Frozen Lake Ice (3 crystalline variants; Layer 1 sky shows beneath!) ---
+    for (let v = 0; v < 3; v++) {
+      const seed = 787 + v * 61;
+      bakeCell(2 + v, 1, (x, y, u, vCoord) => {
+        const n = fbmTileable(u, vCoord, 4, seed);
+        const ridge = Math.abs(fbmTileable(u, vCoord, 8, seed + 19) - 0.5);
+        const crack = ridge < 0.028;
+        const frost = n > 0.67;
+        let r = 98 + n * 48;
+        let g = 166 + n * 54;
+        let b = 206 + n * 42;
+        let a = 128 + n * 42;
+        if (crack) {
+          // Razor-sharp crystalline ice fracture highlight & shadow
+          r = 220; g = 244; b = 255; a = 212;
+        } else if (frost) {
+          r += 34; g += 30; b += 24; a += 35;
+        }
+        const sp = (hash2i(x, y, seed + 41) - 0.5) * 14;
+        return [clampByte(r + sp), clampByte(g + sp), clampByte(b + sp), clampByte(a)];
+      });
+    }
+
+    // --- Row 1, Cols 5..6: Flowing Mountain Riverbed (dark mossy cobbles + deep current depth) ---
+    for (let v = 0; v < 2; v++) {
+      const seed = 919 + v * 67;
+      bakeCell(5 + v, 1, (x, y, u, vCoord) => {
+        const n = fbmTileable(u, vCoord, 4, seed);
+        const stone = fbmTileable(u, vCoord, 10, seed + 29);
+        const ripple = Math.sin((u * 2.0 + vCoord * 5.0 + n * 1.4) * Math.PI) * 0.5 + 0.5;
+        let col = lerpRgb([11, 22, 30], [22, 44, 56], n * 0.65 + ripple * 0.35);
+        if (stone > 0.68) {
+          // Submerged dark mossy river pebbles visible faintly under water
+          col = lerpRgb(col, [32, 54, 58], (stone - 0.68) / 0.32);
+        }
+        const d = (hash2i(x, y, seed + 7) - 0.5) * 8;
+        return [clampByte(col[0] + d), clampByte(col[1] + d), clampByte(col[2] + d + 4), 255];
+      });
+    }
+
+    // --- Row 2, Cols 0..1: Dark Aged Taisho Cedar Interior Planks (tile 5) ---
+    for (let v = 0; v < 2; v++) {
+      const seed = 1031 + v * 47;
+      bakeCell(v, 2, (x, y, u, vCoord) => {
+        const plankH = 16;
+        const plankRow = Math.floor(y / plankH);
+        const localY = y % plankH;
+        const seamX = (plankRow * 23 + v * 17 + 14) % S;
+        const grain = fbmTileable(u * 0.5, vCoord * 2.5, 4, seed + plankRow * 13);
+        const isSeam = localY === 0 || localY === plankH - 1 || x === seamX;
+        let col = lerpRgb([66, 46, 30], [98, 70, 46], grain);
+        if (plankRow % 2 === 1) {
+          col = [clampByte(col[0] - 6), clampByte(col[1] - 5), clampByte(col[2] - 4)];
+        }
+        if (isSeam) {
+          col = [34, 23, 15];
+        } else if ((x === seamX + 3 || x === seamX - 3) && (localY === 3 || localY === plankH - 4)) {
+          col = [26, 22, 22]; // Iron floor nail head
+        }
+        const micro = (hash2i(x, y, seed) - 0.5) * 9;
+        return [clampByte(col[0] + micro), clampByte(col[1] + micro * 0.8), clampByte(col[2] + micro * 0.7), 255];
+      });
+    }
+
+    // --- Row 2, Col 2 (Horizontal Bridge E-W) & Col 3 (Vertical Bridge N-S) ---
+    for (let orient = 0; orient < 2; orient++) {
+      const seed = 1153 + orient * 83;
+      bakeCell(2 + orient, 2, (x, y, u, vCoord) => {
+        const cross = orient === 0 ? x : y;
+        const along = orient === 0 ? y : x;
+        const plankW = 12;
+        const idx = Math.floor(cross / plankW);
+        const local = cross % plankW;
+        const gap = local === 0;
+        const beamEdge = along < 5 || along >= S - 5;
+        if (gap && !beamEdge) {
+          // Dark river peek between weathered bridge planks!
+          return [14, 24, 30, 255];
+        }
+        const grain = fbmTileable(orient === 0 ? u * 2.0 : u * 0.5, orient === 0 ? vCoord * 0.5 : vCoord * 2.0, 4, seed + idx * 19);
+        let col = beamEdge
+          ? lerpRgb([52, 36, 24], [76, 54, 36], grain)
+          : lerpRgb([78, 56, 37], [112, 82, 54], grain);
+        // Mossy wear near outer edge rails
+        if ((along >= 4 && along <= 8) || (along >= S - 9 && along <= S - 5)) {
+          if (hash2i(x >> 1, y >> 1, seed + 7) > 0.72) {
+            col = lerpRgb(col, [42, 66, 44], 0.55);
+          }
+        }
+        // Iron bridge bolts
+        if ((along === 7 || along === S - 8) && local === 6) {
+          col = [34, 34, 38];
+        }
+        const d = (hash2i(x, y, seed + 3) - 0.5) * 11;
+        return [clampByte(col[0] + d), clampByte(col[1] + d * 0.9), clampByte(col[2] + d * 0.8), 255];
+      });
+    }
+
+    // --- Row 2, Cols 4..7: Building Wall Base Textures (4 architectural styles) ---
+    for (let st = 0; st < 4; st++) {
+      const seed = 1297 + st * 41;
+      bakeCell(4 + st, 2, (x, y, u, vCoord) => {
+        const grain = fbmTileable(u, vCoord, 6, seed);
+        const isPost = x < 6 || x >= S - 6 || y < 5 || y >= S - 6;
+        let col;
+        if (st === 0) {
+          // Dark cabin cedar logs
+          const logSeam = y % 16 === 0;
+          col = logSeam ? [24, 17, 12] : lerpRgb([58, 41, 28], [86, 63, 44], grain);
+        } else if (st === 1) {
+          // Cracked white-ash shrine plaster + aged vermilion timber posts
+          col = isPost ? lerpRgb([86, 28, 30], [116, 38, 40], grain) : lerpRgb([118, 112, 102], [148, 141, 128], grain);
+        } else if (st === 2) {
+          // Fortified dark-charcoal guardhouse siding
+          col = isPost ? [26, 24, 28] : lerpRgb([46, 42, 48], [68, 62, 72], grain);
+        } else {
+          // Weathered mossy tea-shed wood & stone footing
+          col = y > 46 ? lerpRgb([52, 56, 58], [76, 80, 82], grain) : lerpRgb([64, 52, 38], [94, 76, 56], grain);
+        }
+        const d = (hash2i(x, y, seed + 5) - 0.5) * 12;
+        return [clampByte(col[0] + d), clampByte(col[1] + d), clampByte(col[2] + d), 255];
+      });
+    }
+
+    // --- Row 3, Cols 0..4: 5 Distinct 64x64 Building Roof Textures ---
+    for (let st = 0; st < 5; st++) {
+      const seed = 1481 + st * 67;
+      bakeCell(st, 3, (x, y, u, vCoord) => {
+        const n = fbmTileable(u, vCoord, 6, seed);
+        const micro = (hash2i(x, y, seed + 11) - 0.5) * 12;
+        let col;
+        if (st === 0) {
+          // Style 0: Woodcutter's Cabin — mossy weathered cedar wood shingles
+          const rowH = 12;
+          const rIdx = Math.floor(y / rowH);
+          const ly = y % rowH;
+          const colW = 10;
+          const lx = (x + (rIdx % 2) * 5) % colW;
+          col = ly === 0 || lx === 0 ? [28, 22, 17] : lerpRgb([64, 48, 34], [92, 70, 48], n);
+          if (n > 0.68) col = lerpRgb(col, [42, 68, 46], (n - 0.68) / 0.32); // Roof moss!
+        } else if (st === 1) {
+          // Style 1: Ruined Mountain Shrine — dark slate Kawara tiles + moss & aged cracks
+          const rowH = 14;
+          const ly = y % rowH;
+          const lx = (x + (Math.floor(y / rowH) % 2) * 8) % 16;
+          const curve = Math.sin((lx / 16) * Math.PI);
+          col = ly === 0 || lx === 0 ? [18, 20, 27] : lerpRgb([36, 40, 52], [68, 74, 92], curve * 0.65 + n * 0.35);
+          if (n > 0.72) col = lerpRgb(col, [44, 68, 52], 0.5);
+        } else if (st === 2) {
+          // Style 2: Wisteria Guardhouse — deep indigo-charcoal Kawara + scattered violet wisteria blossoms
+          const rowH = 12;
+          const ly = y % rowH;
+          const lx = (x + (Math.floor(y / rowH) % 2) * 8) % 16;
+          const curve = Math.sin((lx / 16) * Math.PI);
+          col = ly === 0 || lx === 0 ? [16, 15, 25] : lerpRgb([32, 30, 48], [62, 58, 86], curve * 0.6 + n * 0.4);
+          if (hash2i(x >> 1, y >> 1, seed + 93) > 0.968) return [156, 128, 218, 255];
+        } else if (st === 3) {
+          // Style 3: Weathered Tea Shed — layered golden-brown mountain straw/thatch
+          const streak = fbmTileable(u * 3.0, vCoord * 0.7, 6, seed + 31);
+          const tie = y % 16 === 0;
+          col = tie ? [46, 36, 24] : lerpRgb([78, 63, 40], [116, 95, 62], streak);
+          if (n > 0.75) col = lerpRgb(col, [48, 66, 42], 0.45);
+        } else {
+          // Style 4: Mossy Watchtower Cottage — dark pine-slate shingles steeped in forest moss
+          const rowH = 12;
+          const ly = y % rowH;
+          const lx = (x + (Math.floor(y / rowH) % 2) * 6) % 12;
+          col = ly === 0 || lx === 0 ? [15, 22, 20] : lerpRgb([28, 44, 38], [52, 74, 60], n);
+        }
+        return [clampByte(col[0] + micro), clampByte(col[1] + micro), clampByte(col[2] + micro), 255];
+      });
+    }
+
+    return canvas;
+  }
+
+  // ===========================================================================
+  // UPDATE 2 (Section 3.1 & 3.3): PRE-BAKED 3/4 OVERHEAD UPRIGHT WORLD PROPS
+  // Rendered at 2x pixel density (matches 960x540 RENDER_SCALE=2 framebuffer)
+  // Upright orientation locked — horizontal flip + silhouette variety ONLY!
+  // ===========================================================================
+  buildWorldPropSprites() {
+    // Helper: Paint organic dithered pixel foliage ellipse with top-left moonlight highlight & deep dark underside
+    const foliageBlob = (ctx, cx, cy, rx, ry, darkCol, midCol, lightCol, seed) => {
+      const x0 = Math.floor(cx - rx - 1);
+      const x1 = Math.ceil(cx + rx + 1);
+      const y0 = Math.floor(cy - ry - 1);
+      const y1 = Math.ceil(cy + ry + 1);
+      for (let py = y0; py <= y1; py += 2) {
+        for (let pxPos = x0; pxPos <= x1; pxPos += 2) {
+          const nx = (pxPos - cx) / rx;
+          const ny = (py - cy) / ry;
+          const jitter = (hash2i(pxPos >> 1, py >> 1, seed) - 0.5) * 0.28;
+          const d = nx * nx + ny * ny + jitter;
+          if (d <= 1.0) {
+            const shade = -nx * 0.35 - ny * 0.55 + (hash2i(pxPos, py, seed + 17) - 0.5) * 0.35;
+            ctx.fillStyle = shade > 0.26 ? lightCol : shade > -0.22 ? midCol : darkCol;
+            ctx.fillRect(pxPos, py, 2, 2);
+          }
+        }
+      }
+    };
+
+    // Helper: Furrowed 3/4 vertical bark trunk with flared roots
+    const drawTrunk = (ctx, cx, baseY, topY, halfW, darkBark, midBark, lightBark, seed) => {
+      for (let py = topY; py <= baseY; py += 2) {
+        const t = (py - topY) / Math.max(1, baseY - topY);
+        const flare = t > 0.78 ? (t - 0.78) * 2.2 : 0;
+        const w = Math.max(2, halfW * (0.76 + t * 0.32 + flare));
+        for (let pxPos = Math.floor(cx - w); pxPos <= Math.ceil(cx + w); pxPos += 2) {
+          const u = (pxPos - (cx - w)) / Math.max(1, w * 2);
+          const ridge = hash2i(pxPos >> 1, py >> 2, seed);
+          ctx.fillStyle = u < 0.32 && ridge > 0.35 ? lightBark : u > 0.68 || ridge < 0.25 ? darkBark : midBark;
+          ctx.fillRect(pxPos, py, 2, 2);
+        }
+      }
+    };
+
+    // --- 0: Short Sapling (3 variants, world 24x34 -> canvas 48x68) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(48, 68);
+      const greens = [
+        ['#0f1f18', '#1b382a', '#2c543e'],
+        ['#12241a', '#21402e', '#345e43'],
+        ['#14211b', '#20362b', '#314f3f'],
+      ][v];
+      drawTrunk(ctx, 24, 62, 34, 3, '#1e1612', '#34261e', '#4b382b', 10 + v);
+      foliageBlob(ctx, 24, 34, 14, 11, greens[0], greens[1], greens[2], 20 + v);
+      foliageBlob(ctx, 19, 24, 10, 9, greens[0], greens[1], greens[2], 30 + v);
+      foliageBlob(ctx, 28, 22, 10, 9, greens[0], greens[1], greens[2], 40 + v);
+      foliageBlob(ctx, 24, 14, 8, 7, greens[0], greens[1], greens[2], 50 + v);
+      this.props.set(`prop_0_${v}`, { canvas, worldW: 24, worldH: 34, footWorldY: 31 });
+    }
+
+    // --- 1: Medium Mountain Pine (3 variants, world 34x52 -> canvas 68x104) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(68, 104);
+      const greens = [
+        ['#0c1a16', '#163028', '#254c3d'],
+        ['#0e1f19', '#1a382c', '#2b5542'],
+        ['#0d191b', '#172e31', '#26494b'],
+      ][v];
+      drawTrunk(ctx, 34, 98, 42, 5.5, '#1a120f', '#2e2119', '#453327', 110 + v);
+      // Tiered jagged dark mountain conifer boughs
+      foliageBlob(ctx, 34, 64, 24, 13, greens[0], greens[1], greens[2], 120 + v);
+      foliageBlob(ctx, 34, 48, 20, 12, greens[0], greens[1], greens[2], 130 + v);
+      foliageBlob(ctx, 34, 32, 15, 11, greens[0], greens[1], greens[2], 140 + v);
+      foliageBlob(ctx, 34, 18, 9, 9, greens[0], greens[1], greens[2], 150 + v);
+      this.props.set(`prop_1_${v}`, { canvas, worldW: 34, worldH: 52, footWorldY: 49 });
+    }
+
+    // --- 2: Tall Ancient Cedar (3 variants, world 40x70 -> canvas 80x140) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(80, 140);
+      const greens = [
+        ['#091412', '#122620', '#1f3f34'],
+        ['#0b1713', '#152c23', '#234737'],
+        ['#0a1316', '#132429', '#213c42'],
+      ][v];
+      drawTrunk(ctx, 40, 132, 48, 7.5, '#18110e', '#2b1f18', '#423025', 210 + v);
+      // Moss clinging to lower ancient cedar trunk
+      foliageBlob(ctx, 35, 114, 5, 8, '#13261a', '#1f3e29', '#2f593b', 215 + v);
+      foliageBlob(ctx, 40, 74, 29, 15, greens[0], greens[1], greens[2], 220 + v);
+      foliageBlob(ctx, 34, 56, 24, 14, greens[0], greens[1], greens[2], 230 + v);
+      foliageBlob(ctx, 46, 50, 22, 13, greens[0], greens[1], greens[2], 240 + v);
+      foliageBlob(ctx, 40, 34, 18, 13, greens[0], greens[1], greens[2], 250 + v);
+      foliageBlob(ctx, 40, 18, 11, 10, greens[0], greens[1], greens[2], 260 + v);
+      this.props.set(`prop_2_${v}`, { canvas, worldW: 40, worldH: 70, footWorldY: 66 });
+    }
+
+    // --- 3: Wide Gnarled Oak (3 variants, world 52x54 -> canvas 104x108) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(104, 108);
+      const greens = [
+        ['#111c14', '#1e3321', '#2f4e31'],
+        ['#141e16', '#243825', '#385437'],
+        ['#171b14', '#293121', '#3e4a31'],
+      ][v];
+      drawTrunk(ctx, 52, 100, 52, 9, '#1b1410', '#31241c', '#4a382c', 310 + v);
+      // Heavy twisted lateral limbs
+      drawTrunk(ctx, 38, 66, 50, 4, '#1b1410', '#31241c', '#4a382c', 312 + v);
+      drawTrunk(ctx, 66, 68, 52, 4, '#1b1410', '#31241c', '#4a382c', 314 + v);
+      foliageBlob(ctx, 30, 46, 22, 16, greens[0], greens[1], greens[2], 320 + v);
+      foliageBlob(ctx, 74, 48, 22, 16, greens[0], greens[1], greens[2], 330 + v);
+      foliageBlob(ctx, 52, 34, 28, 19, greens[0], greens[1], greens[2], 340 + v);
+      foliageBlob(ctx, 42, 22, 18, 13, greens[0], greens[1], greens[2], 350 + v);
+      foliageBlob(ctx, 64, 24, 16, 12, greens[0], greens[1], greens[2], 360 + v);
+      this.props.set(`prop_3_${v}`, { canvas, worldW: 52, worldH: 54, footWorldY: 50 });
+    }
+
+    // --- 4: Mount Fujikasane Wisteria Tree (3 variants, world 48x60 -> canvas 96x120) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(96, 120);
+      drawTrunk(ctx, 48, 112, 50, 7.5, '#1e161a', '#34262c', '#4e3b43', 410 + v);
+      drawTrunk(ctx, 34, 68, 48, 4, '#1e161a', '#34262c', '#4e3b43', 412 + v);
+      drawTrunk(ctx, 62, 66, 48, 4, '#1e161a', '#34262c', '#4e3b43', 414 + v);
+      // Deep violet-indigo canopy base
+      foliageBlob(ctx, 48, 36, 30, 19, '#1f1636', '#3a2961', '#5c4194', 420 + v);
+      foliageBlob(ctx, 28, 42, 18, 14, '#241a3d', '#443070', '#6d4fa8', 430 + v);
+      foliageBlob(ctx, 68, 42, 18, 14, '#241a3d', '#443070', '#6d4fa8', 440 + v);
+      // Cascading vertical Wisteria blossom curtains!
+      const curtains = [18, 26, 34, 42, 52, 60, 68, 76];
+      for (let i = 0; i < curtains.length; i++) {
+        const cx = curtains[i] + ((v + i) % 3) - 1;
+        const top = 36 + ((i * 7 + v * 5) % 14);
+        const len = 24 + ((i * 11 + v * 9) % 24);
+        for (let dy = 0; dy < len; dy += 2) {
+          const frac = dy / len;
+          const w = frac < 0.7 ? 4 : 2;
+          ctx.fillStyle = frac < 0.35 ? '#6d4db3' : frac < 0.72 ? '#9f7aea' : '#d6bcfa';
+          ctx.fillRect(cx - w * 0.5, top + dy, w, 2);
+        }
+      }
+      this.props.set(`prop_4_${v}`, { canvas, worldW: 48, worldH: 60, footWorldY: 56 });
+    }
+
+    // --- 5: Dense Tangled Bush (3 variants, world 22x18 -> canvas 44x36) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(44, 36);
+      foliageBlob(ctx, 22, 22, 16, 10, '#0e1d15', '#1b3424', '#2c5036', 510 + v);
+      foliageBlob(ctx, 14, 18, 10, 8, '#102117', '#1f3b29', '#31593d', 520 + v);
+      foliageBlob(ctx, 30, 19, 10, 8, '#102117', '#1f3b29', '#31593d', 530 + v);
+      if (v === 2) {
+        // Rare wild wisteria / forest berry specks
+        px(ctx, 16, 16, 2, 2, '#9f7aea');
+        px(ctx, 26, 18, 2, 2, '#b794f4');
+        px(ctx, 22, 12, 2, 2, '#9f7aea');
+      }
+      this.props.set(`prop_5_${v}`, { canvas, worldW: 22, worldH: 18, footWorldY: 16 });
+    }
+
+    // --- 6: Tall Grass / River Reeds (3 variants, world 16x16 -> canvas 32x32) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(32, 32);
+      const blades = [6, 10, 14, 18, 22, 25];
+      for (let i = 0; i < blades.length; i++) {
+        const bx = blades[i];
+        const h = 10 + ((i * 5 + v * 3) % 12);
+        const lean = (i < 3 ? -1 : 1) * (1 + (i % 2));
+        for (let step = 0; step < h; step += 2) {
+          const t = step / h;
+          const gx = bx + Math.round(lean * t * 3);
+          const gy = 28 - step;
+          ctx.fillStyle = t < 0.35 ? '#12241a' : t < 0.72 ? '#23442e' : '#3a6845';
+          ctx.fillRect(gx, gy, 2, 2);
+        }
+      }
+      this.props.set(`prop_6_${v}`, { canvas, worldW: 16, worldH: 16, footWorldY: 14 });
+    }
+
+    // --- 7: Fallen Broken Mossy Log (3 variants, world 34x16 -> canvas 68x32) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(68, 32);
+      // Ground shadow under log
+      px(ctx, 6, 24, 56, 5, 'rgba(6, 9, 12, 0.55)');
+      // Horizontal cylinder log with dark bark ridges & splintered ends
+      for (let y = 12; y <= 24; y += 2) {
+        const shade = (y - 12) / 12;
+        for (let x = 8; x <= 58; x += 2) {
+          const r = hash2i(x >> 2, y >> 1, 700 + v);
+          let col = shade < 0.32 ? '#4d392a' : shade < 0.72 ? '#36271c' : '#1e1510';
+          if (r > 0.76 && shade < 0.45) col = '#2a4d33'; // Wet forest moss strip on top!
+          ctx.fillStyle = col;
+          ctx.fillRect(x, y, 2, 2);
+        }
+      }
+      // Splintered hollow wood cross-section on left/right end
+      px(ctx, 56, 14, 6, 10, '#5e4633');
+      px(ctx, 58, 16, 3, 6, '#261a12');
+      // Tiny pale forest shelf mushrooms
+      if (v !== 1) {
+        px(ctx, 24, 14, 4, 2, '#c8bfa6');
+        px(ctx, 28, 16, 4, 2, '#a89f87');
+      }
+      this.props.set(`prop_7_${v}`, { canvas, worldW: 34, worldH: 16, footWorldY: 13 });
+    }
+
+    // --- 8: Moss-Covered Mountain Boulder (3 variants, world 28x24 -> canvas 56x48) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(56, 48);
+      px(ctx, 8, 38, 40, 6, 'rgba(6, 9, 14, 0.58)');
+      for (let y = 10; y <= 40; y += 2) {
+        for (let x = 8; x <= 48; x += 2) {
+          const nx = (x - 28) / 19;
+          const ny = (y - 27) / 14;
+          const crag = (hash2i(x >> 2, y >> 2, 810 + v) - 0.5) * 0.24;
+          if (nx * nx + ny * ny + crag <= 1.0) {
+            const topLight = -ny * 0.65 - nx * 0.3;
+            const moss = ny < -0.15 && hash2i(x >> 1, y >> 1, 825 + v) > 0.48;
+            if (moss) {
+              ctx.fillStyle = topLight > 0.2 ? '#34593d' : '#203b28';
+            } else {
+              ctx.fillStyle = topLight > 0.3 ? '#66707a' : topLight > -0.15 ? '#434b54' : '#242930';
+            }
+            ctx.fillRect(x, y, 2, 2);
+          }
+        }
+      }
+      // Crisp dark stone fissure crack
+      px(ctx, 24, 20, 2, 10, '#181c21');
+      px(ctx, 26, 28, 4, 2, '#181c21');
+      this.props.set(`prop_8_${v}`, { canvas, worldW: 28, worldH: 24, footWorldY: 21 });
+    }
+
+    // --- 9: Wooden Porch Crate / Firewood Stack / Split Fence (3 variants, world 22x20 -> canvas 44x40) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(44, 40);
+      px(ctx, 6, 33, 32, 5, 'rgba(6, 8, 12, 0.55)');
+      if (v === 0) {
+        // 3/4 Supply Crate (top lid + front face + diagonal brace)
+        px(ctx, 8, 10, 28, 10, '#6e5036');
+        px(ctx, 10, 12, 24, 6, '#826042');
+        px(ctx, 8, 20, 28, 14, '#4a3523');
+        px(ctx, 10, 22, 24, 10, '#5c422c');
+        px(ctx, 8, 10, 28, 2, '#291c12');
+        px(ctx, 8, 20, 28, 2, '#291c12');
+        px(ctx, 8, 32, 28, 2, '#291c12');
+        px(ctx, 8, 10, 2, 24, '#291c12');
+        px(ctx, 34, 10, 2, 24, '#291c12');
+        for (let k = 0; k < 10; k += 2) px(ctx, 12 + k * 2, 22 + k, 4, 2, '#3a281a');
+      } else if (v === 1) {
+        // Stacked Cut Firewood Logs
+        const logs = [[12, 26], [22, 26], [32, 26], [17, 19], [27, 19], [22, 12]];
+        for (const [lx, ly] of logs) {
+          px(ctx, lx - 5, ly - 3, 10, 7, '#3b291c');
+          px(ctx, lx - 3, ly - 2, 6, 5, '#8c6948');
+          px(ctx, lx - 1, ly, 2, 2, '#5c4129');
+        }
+      } else {
+        // Weathered Split-Rail Wooden Fence Post
+        px(ctx, 8, 12, 5, 22, '#3e2c1e');
+        px(ctx, 31, 12, 5, 22, '#3e2c1e');
+        px(ctx, 10, 13, 2, 20, '#634832');
+        px(ctx, 33, 13, 2, 20, '#634832');
+        px(ctx, 6, 17, 32, 4, '#59402b');
+        px(ctx, 6, 25, 32, 4, '#4a3523');
+      }
+      this.props.set(`prop_9_${v}`, { canvas, worldW: 22, worldH: 20, footWorldY: 18 });
+    }
+
+    // --- 10: Pebbles, Twigs & Forest Debris (3 variants, world 16x12 -> canvas 32x24) ---
+    for (let v = 0; v < 3; v++) {
+      const { canvas, ctx } = createCanvas(32, 24);
+      const stones = [
+        [6, 14, 6, 4],
+        [15, 10, 8, 5],
+        [22, 16, 5, 4],
+        [11, 18, 4, 3],
+      ];
+      for (let i = 0; i < stones.length; i++) {
+        const [sx, sy, sw, sh] = stones[i];
+        const ox = ((v * 5 + i * 3) % 5) - 2;
+        px(ctx, sx + ox, sy, sw, sh, '#2d3338');
+        px(ctx, sx + ox + 1, sy, sw - 2, sh - 2, i % 2 === 0 ? '#576068' : '#4a5248');
+      }
+      if (v === 1) {
+        // Fallen twig
+        px(ctx, 6, 8, 14, 2, '#3b2b1e');
+        px(ctx, 16, 6, 4, 2, '#4d3827');
+      } else if (v === 2) {
+        // Fallen wisteria petal cluster
+        px(ctx, 10, 8, 2, 2, '#a78bfa');
+        px(ctx, 20, 12, 2, 2, '#c4b5fd');
+      }
+      this.props.set(`prop_10_${v}`, { canvas, worldW: 16, worldH: 12, footWorldY: 10 });
+    }
   }
 }

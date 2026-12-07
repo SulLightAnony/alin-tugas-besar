@@ -6,8 +6,13 @@ export class SoundEngine {
     this.ctx = null;
     this.master = null;
     this.muted = false;
-    this.volume = 0.45;
+    this.masterVolume = 0.75;
+    this.sfxVolume = 0.65;
     this.noiseBuffer = null;
+  }
+
+  effectiveGain() {
+    return this.muted ? 0 : Math.max(0, Math.min(1, this.masterVolume * this.sfxVolume));
   }
 
   unlock() {
@@ -16,7 +21,7 @@ export class SoundEngine {
       if (!AudioCtx) return;
       this.ctx = new AudioCtx();
       this.master = this.ctx.createGain();
-      this.master.gain.value = this.muted ? 0 : this.volume;
+      this.master.gain.value = this.effectiveGain();
       this.master.connect(this.ctx.destination);
       this.noiseBuffer = this.createNoiseBuffer();
     }
@@ -26,17 +31,28 @@ export class SoundEngine {
   }
 
   setMuted(muted) {
-    this.muted = muted;
+    this.muted = Boolean(muted);
     if (this.master && this.ctx) {
-      this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime, 0.015);
+      this.master.gain.setTargetAtTime(this.effectiveGain(), this.ctx.currentTime, 0.015);
+    }
+  }
+
+  setMasterVolume(v) {
+    this.masterVolume = Math.max(0, Math.min(1, Number(v)));
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(this.effectiveGain(), this.ctx.currentTime, 0.015);
+    }
+  }
+
+  setSfxVolume(v) {
+    this.sfxVolume = Math.max(0, Math.min(1, Number(v)));
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(this.effectiveGain(), this.ctx.currentTime, 0.015);
     }
   }
 
   setVolume(v) {
-    this.volume = Math.max(0, Math.min(1, v));
-    if (this.master && this.ctx && !this.muted) {
-      this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.015);
-    }
+    this.setMasterVolume(v);
   }
 
   createNoiseBuffer() {
@@ -99,6 +115,19 @@ export class SoundEngine {
         this.noise(t, 0.16, 1900, 1.2, 0.34);
         this.tone(t, 'sawtooth', 320, 58, 0.34, 0.32);
         this.tone(t + 0.04, 'sine', 880, 440, 0.28, 0.16);
+        break;
+      case 'exec_sleb':
+        // Stage 3 Execution: heavy visceral blade-bite contact pause (`sleb`)
+        this.noiseSweep(t, 0.24, 1450, 260, 1.8, 0.44);
+        this.tone(t, 'sawtooth', 148, 48, 0.34, 0.38);
+        this.tone(t + 0.02, 'triangle', 620, 220, 0.22, 0.22);
+        break;
+      case 'exec_srekk':
+        // Stage 4 Execution: crisp high-velocity snap-through sever (`srekk`)
+        this.noiseSweep(t, 0.22, 4600, 680, 2.8, 0.48);
+        this.tone(t, 'sine', 2640, 820, 0.20, 0.26);
+        this.tone(t + 0.015, 'square', 1760, 440, 0.14, 0.18);
+        this.tone(t + 0.03, 'sawtooth', 110, 34, 0.36, 0.34);
         break;
       case 'decapitate':
         // High-velocity razor shear + deep cinematic severance thump

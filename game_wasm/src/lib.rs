@@ -8,12 +8,14 @@ use wasm_bindgen::prelude::*;
 
 pub const TILE_SIZE: f32 = 16.0;
 pub const CHUNK_TILES: usize = 16;
-pub const CHUNKS_X: usize = 8;
-pub const CHUNKS_Y: usize = 8;
-pub const MAP_W: usize = CHUNK_TILES * CHUNKS_X; // 128 tiles
-pub const MAP_H: usize = CHUNK_TILES * CHUNKS_Y; // 128 tiles
-pub const WORLD_W: f32 = MAP_W as f32 * TILE_SIZE; // 2048.0 px
-pub const WORLD_H: f32 = MAP_H as f32 * TILE_SIZE; // 2048.0 px
+pub const CHUNKS_X: usize = 12;
+pub const CHUNKS_Y: usize = 12;
+pub const MAP_W: usize = CHUNK_TILES * CHUNKS_X; // 192 tiles
+pub const MAP_H: usize = CHUNK_TILES * CHUNKS_Y; // 192 tiles
+pub const WORLD_W: f32 = MAP_W as f32 * TILE_SIZE; // 3072.0 px
+pub const WORLD_H: f32 = MAP_H as f32 * TILE_SIZE; // 3072.0 px
+pub const SPAWN_TILE_X: f32 = 96.0;
+pub const SPAWN_TILE_Y: f32 = 100.0;
 pub const VIEW_W: f32 = 480.0;
 pub const VIEW_H: f32 = 270.0;
 pub const ACTIVE_LOGIC_MARGIN: f32 = 320.0;
@@ -25,11 +27,14 @@ const BTN_LEFT: u8 = 1 << 2;
 const BTN_RIGHT: u8 = 1 << 3;
 
 // Tile IDs (Wind Zone / Tile 3 permanently removed per 2.0 Master Design)
-const TILE_GRASS: u8 = 0;
-const TILE_WALL: u8 = 1; // Trees, cliffs, boulders, building perimeter walls
-const TILE_ICE: u8 = 2; // Frozen Lake (momentum + smooth velocity interpolation)
-const TILE_PATH: u8 = 4; // Dirt trails & Wisteria Torii clearing
-const TILE_FLOOR: u8 = 5; // Enterable building wooden plank interior
+const TILE_GRASS: u8 = 0;  // Damp mossy Mount Fujikasane forest floor
+const TILE_WALL: u8 = 1;   // Dense trees, mountain cliffs, boulders, building perimeter walls
+const TILE_ICE: u8 = 2;    // Frozen Lake (momentum + smooth velocity interpolation)
+const TILE_PATH: u8 = 4;   // Cramped winding dirt & mountain gravel trails
+const TILE_FLOOR: u8 = 5;  // Enterable building dark timber interior planks
+const TILE_WATER: u8 = 6;  // Flowing mountain river (non-walkable barrier + reflections/shimmer)
+const TILE_BRIDGE: u8 = 7; // Walkable 3/4 wooden bridge planks crossing rivers
+const TILE_PUDDLE: u8 = 8; // Walkable rain puddles (reflections + gentle shimmer)
 
 // Facing directions (4-way sprite grid)
 const DIR_DOWN: u8 = 0;
@@ -58,18 +63,30 @@ const AI_RECOVER: u8 = 5;
 const AI_DASH: u8 = 6; // Invulnerable evade/flank dash
 const AI_STUNNED: u8 = 7; // Posture Broken (3.0s stun + Execution window)
 
-// Teoni Boss 4 Lore-Accurate Unique Attacks (Section 6.1)
+// Teoni Boss 2-Phase Unique Attacks (Section 2.4)
 const TEONI_ATK_NONE: u8 = 0;
 const TEONI_ATK_FLURRY: u8 = 1; // 4-hit rapid alternating Multi-Arm Flurry Barrage
 const TEONI_ATK_BURROW_GRAB: u8 = 2; // Subterranean Extending Arm Grab (hazard circles)
 const TEONI_ATK_CRUSH_SLAM: u8 = 3; // Dual-Palm Crushing Slam (high-ATK AoE shockwave)
 const TEONI_ATK_WHIP: u8 = 4; // Sweeping Tentacle-Arm Whip (180-degree sweeping arc)
+const TEONI_ATK_ERUPT_BARRAGE: u8 = 5; // Phase 2: Rapid Ground-Eruption Arm Barrage tracking Tanjiro
+const TEONI_ATK_CYCLONE: u8 = 6; // Phase 2: Spinning Multi-Arm Cyclone
 
-// Clock: 1 real second = 1 in-game minute (00:00 -> 06:00 = 360.0 minutes)
-const DAWN_START_MIN: f32 = 270.0; // 04:30
-const TEONI_TRIGGER_MIN: f32 = 300.0; // 05:00 (Daytime threshold; Teoni spawns)
+// Multi-Stage Execution Choreography (`sleb` -> `srekk`, Section 2.5)
+const EXEC_NONE: u8 = 0;
+const EXEC_LEAD_IN: u8 = 1; // ~0.18s camera zoom + cinematic grading BEFORE strike launches
+const EXEC_DASH: u8 = 2;    // Auto-dash through target (raycast + slide_along_wall safe)
+const EXEC_SLEB: u8 = 3;    // Heavy ultra-slow-mo contact pause + vibration + `exec_sleb` SFX
+const EXEC_SREKK: u8 = 4;   // Snap-through cleave burst + `exec_srekk` SFX + wide blood + disintegration
+
+// Clock: 1 real second = 1 in-game minute
+// 00:00 -> 05:00 Night, 05:00 Teoni spawns, 05:59 Boss hold, 06:00 -> 07:00 Atmospheric Sunrise Transition
+const TEONI_TRIGGER_MIN: f32 = 300.0; // 05:00 (Teoni spawns)
+const BOSS_CHECKPOINT_MIN: f32 = 240.0; // 04:00 (1 in-game hour before Teoni)
 const BOSS_HOLD_MIN: f32 = 359.0; // 05:59 cap while Teoni is alive
-const SUNRISE_TARGET_MIN: f32 = 360.0; // 06:00
+const SUNRISE_START_MIN: f32 = 360.0; // 06:00 (Sunrise begins; no new demons; non-boss demons burn)
+const MORNING_COMPLETE_MIN: f32 = 420.0; // 07:00 (1 full real minute sunrise transition)
+const ULT_COOLDOWN_SEC: f32 = 10.0; // +10s Ultimate cooldown (Section 2.1)
 
 struct Rng {
     state: u64,
@@ -181,6 +198,7 @@ fn default_json_obj() -> String {
 struct Building {
     id: u8,
     name: String,
+    style: u8, // 0=Woodcutter Cabin, 1=Ruined Shrine, 2=Wisteria Guardhouse, 3=Weathered Tea Shed, 4=Mossy Watchtower
     interior_x: f32,
     interior_y: f32,
     interior_w: f32,
@@ -189,7 +207,27 @@ struct Building {
     roof_y: f32,
     roof_w: f32,
     roof_h: f32,
+    door_x: f32,
+    door_w: f32,
     roof_alpha: f32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct Bridge {
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    horizontal: bool, // true = E-W crossing (top/bottom railings), false = N-S crossing (left/right railings)
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct WorldProp {
+    x: f32,
+    y: f32,      // Base/foot Y coordinate for strict 3/4 Y-Sorting!
+    kind: u8,    // 0=Sapling, 1=MediumPine, 2=TallCedar, 3=GnarledOak, 4=WisteriaTree, 5=DenseBush, 6=TallGrass, 7=FallenLog, 8=MossyBoulder, 9=CrateFence, 10=Pebbles
+    variant: u8, // 0..2 sub-variant
+    flip_x: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -251,6 +289,55 @@ struct StealthThread {
     points: Vec<[f32; 2]>,
     corridor_width: f32,
     in_kill_range: bool,
+    proximity: f32,     // 0.0 (corridor edge) -> 1.0 (centerline) driving dynamic zoom/grade/slow-down
+    progress_idx: usize, //Dissolved segments up to progress_idx; reforms smoothly on backtrack
+    gold_timer: f32,    // 1.0s Golden Execution Window limit before demon snaps alert!
+}
+
+#[derive(Clone, Debug)]
+struct PendingPlayerAttack {
+    is_heavy: bool,
+    is_dash: bool,
+    combo_step: u8,
+    startup_timer: f32,
+    rhythm_bonus: bool,
+    aim_dir: Vec2,
+}
+
+#[derive(Clone, Debug)]
+struct ExecutionState {
+    stage: u8,
+    timer: f32,
+    demon_id: u32,
+    start_pos: Vec2,
+    contact_pos: Vec2,
+    exit_pos: Vec2,
+    dash_dir: Vec2,
+    win_damage: Option<f32>, // None => Clean Decapitation / Stealth Instant Death; Some(dmg) => Struggle Win
+    sleb_sfx_played: bool,
+}
+
+impl Default for ExecutionState {
+    fn default() -> Self {
+        Self {
+            stage: EXEC_NONE,
+            timer: 0.0,
+            demon_id: 0,
+            start_pos: Vec2::new(0.0, 0.0),
+            contact_pos: Vec2::new(0.0, 0.0),
+            exit_pos: Vec2::new(0.0, 0.0),
+            dash_dir: Vec2::new(1.0, 0.0),
+            win_damage: None,
+            sleb_sfx_played: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ParryFlash {
+    pos: Vec2,
+    timer: f32,
+    max_timer: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -277,6 +364,9 @@ struct Demon {
     ai_state: u8,
     state_timer: f32,
     windup_total: f32,
+    attack_is_heavy: bool,
+    combo_hits_left: u8,
+    counter_pending: bool,
     stun_timer: f32,
     posture_regen_delay: f32,
     dash_timer: f32,
@@ -285,9 +375,12 @@ struct Demon {
     iframe_timer: f32,
     attack_hit_applied: bool,
     attack_posture_mult: f32,
+    teoni_phase: u8,
     teoni_attack: u8,
     teoni_flurry_left: u8,
     teoni_next_atk_idx: u8,
+    teoni_cyclone_tick: f32,
+    teoni_barrage_left: u8,
     patrol_a: Vec2,
     patrol_b: Vec2,
     patrol_to_b: bool,
@@ -298,6 +391,7 @@ struct Demon {
     hurt_flash: f32,
     burn_timer: f32,
     burn_tick: f32,
+    sun_burning: bool,
     slow_timer: f32,
     lunge_dir: Vec2,
     last_hit_dir: Vec2,
@@ -322,7 +416,7 @@ struct SlashVfx {
     radius: f32,
     fov_deg: f32,
     combo_step: u8,
-    element: u8, // 0 = steel, 1 = water, 2 = fire, 3 = heavy crimson, 4 = boss tentacle whip
+    element: u8, // 0=steel, 1=water, 2=fire, 3=heavy crimson, 4=boss whip, 5=demon normal claw, 6=demon heavy claw
     timer: f32,
     duration: f32,
 }
@@ -364,7 +458,7 @@ struct AfterImage {
     pos: Vec2,
     facing: u8,
     alpha: f32,
-    is_fire: bool,
+    color: [u8; 3],
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -443,7 +537,11 @@ struct RenderDemon {
     ai_state: u8,
     stun_timer: f32,
     dashing: bool,
-    telegraph_glint: bool, // Strictly Night-Only (00:00 - 04:59) <= 0.30s before strike!
+    telegraph_glint: u8, // 0 = none, 1 = red pinpoint (normal, 0.2s prior), 2 = orange pinpoint (heavy, 0.4s prior); Night-Only (<06:00)
+    threat_aura: f32,    // 0.0 (weak/equal) -> 1.0 (much stronger than Tanjiro) animated purple aura opacity
+    sun_burning: bool,   // Burning in post-06:00 sunrise light (cannot attack)
+    vib_x: f32,
+    vib_y: f32,
     teoni_attack: u8,
     spotted_player: bool,
     seeing_player: bool,
@@ -459,6 +557,7 @@ struct RenderDemon {
 struct BossRenderInfo {
     id: u32,
     name: String,
+    phase: u8,
     hp: f32,
     max_hp: f32,
     posture: f32,
@@ -492,17 +591,23 @@ struct RenderState {
     // Player
     player_x: f32,
     player_y: f32,
+    player_vib_x: f32,
+    player_vib_y: f32,
     player_facing: u8,
     player_moving: bool,
     player_anim: f32,
+    attack_active: bool,
     aim_x: f32,
     aim_y: f32,
+    move_dir_x: f32,
+    move_dir_y: f32,
     hp: f32,
     max_hp: f32,
     sp: f32,
     max_sp: f32,
     posture: f32,
     max_posture: f32,
+    posture_regen_delay: f32,
     player_stun_timer: f32,
     guarding: bool,
     parry_active: bool,
@@ -520,12 +625,16 @@ struct RenderState {
     flowing_dance_timer: f32,
     whirlpool_timer: f32,
     constant_flux_timer: f32,
+    constant_flux_max_duration: f32,
     constant_flux_angle: f32,
+    constant_flux_target_id: Option<u32>,
     hinokami_timer: f32,
     hinokami_max_duration: f32,
     is_spotted: bool,
 
-    // Phase 2 Combat Systems
+    // Combat, Execution, Struggle, Stealth & Boss
+    exec_stage: u8,
+    died_during_boss: bool,
     struggle: StruggleState,
     stealth_thread: StealthThread,
     boss: Option<BossRenderInfo>,
@@ -546,6 +655,8 @@ struct RenderState {
     cd_q_max: f32,
     cd_e: f32,
     cd_e_max: f32,
+    cd_r: f32,
+    cd_r_max: f32,
     cd_dash: f32,
     cd_dash_max: f32,
 
@@ -577,6 +688,8 @@ struct MapInitData {
     tile_size: f32,
     tiles: Vec<u8>,
     buildings: Vec<Building>,
+    bridges: Vec<Bridge>,
+    props: Vec<WorldProp>,
     lanterns: Vec<Lantern>,
     canopies: Vec<CanopyProp>,
     torii: [f32; 2],
@@ -586,6 +699,8 @@ struct MapInitData {
 fn generate_fujikasane_forest() -> (
     Vec<u8>,
     Vec<Building>,
+    Vec<Bridge>,
+    Vec<WorldProp>,
     Vec<Lantern>,
     Vec<CanopyProp>,
     Vec<MedicinalHerb>,
@@ -593,7 +708,7 @@ fn generate_fujikasane_forest() -> (
     [f32; 2],
 ) {
     let mut tiles = vec![TILE_GRASS; MAP_W * MAP_H];
-    let mut rng = Rng::new(0xF011_CA5A_1280);
+    let mut rng = Rng::new(0xF011_CA5A_1920);
 
     let set = |grid: &mut [u8], x: usize, y: usize, v: u8| {
         if x < MAP_W && y < MAP_H {
@@ -601,24 +716,44 @@ fn generate_fujikasane_forest() -> (
         }
     };
 
-    // 1. Thick Mountain Perimeter Cliff / Forest Border (3 tiles thick)
+    // 1. Thick Mountain Perimeter Forest Border (4 tiles thick)
     for y in 0..MAP_H {
         for x in 0..MAP_W {
-            if x < 3 || y < 3 || x >= MAP_W - 3 || y >= MAP_H - 3 {
+            if x < 4 || y < 4 || x >= MAP_W - 4 || y >= MAP_H - 4 {
                 set(&mut tiles, x, y, TILE_WALL);
             }
         }
     }
 
-    // 2. Organic Pine & Boulder Groves scattered across Mount Fujikasane
-    for _ in 0..235 {
-        let gx = rng.range(7.0, (MAP_W - 8) as f32) as usize;
-        let gy = rng.range(7.0, (MAP_H - 8) as f32) as usize;
+    // 2. Cramped, Claustrophobic Organic Forest Thickets (dense winding pockets instead of open boxy squares!)
+    for y in 4..(MAP_H - 4) {
+        for x in 4..(MAP_W - 4) {
+            let fx = x as f32;
+            let fy = y as f32;
+            // Multi-frequency organic forest density field
+            let n1 = (fx * 0.11 + (fy * 0.07).sin() * 1.6).sin()
+                * (fy * 0.10 + (fx * 0.08).cos() * 1.5).cos();
+            let n2 = ((fx * 0.23 - fy * 0.19).sin() + (fx * 0.17 + fy * 0.27).cos()) * 0.5;
+            let edge_bias = {
+                let dx = (fx - SPAWN_TILE_X) / (MAP_W as f32 * 0.5);
+                let dy = (fy - SPAWN_TILE_Y) / (MAP_H as f32 * 0.5);
+                ((dx * dx + dy * dy).sqrt() - 0.72).max(0.0) * 0.85
+            };
+            if n1 * 0.65 + n2 * 0.35 + edge_bias > 0.08 {
+                set(&mut tiles, x, y, TILE_WALL);
+            }
+        }
+    }
+
+    // Scatter additional gnarled tree/rock thickets for cramped dark-forest silhouette
+    for _ in 0..340 {
+        let gx = rng.range(6.0, (MAP_W - 8) as f32) as usize;
+        let gy = rng.range(6.0, (MAP_H - 8) as f32) as usize;
         let w = (rng.next_u64() % 3 + 2) as usize;
         let h = (rng.next_u64() % 3 + 2) as usize;
         for dy in 0..h {
             for dx in 0..w {
-                if (dx == 0 || dx == w - 1) && (dy == 0 || dy == h - 1) && rng.next_f32() < 0.45 {
+                if (dx == 0 || dx == w - 1) && (dy == 0 || dy == h - 1) && rng.next_f32() < 0.5 {
                     continue;
                 }
                 set(&mut tiles, gx + dx, gy + dy, TILE_WALL);
@@ -626,14 +761,14 @@ fn generate_fujikasane_forest() -> (
         }
     }
 
-    // 3. Carve Winding Dirt Trails & Central Wisteria Torii Clearing (center = 64, 68)
+    // Helper: Carve organic circle
     let carve_circle = |grid: &mut [u8], cx: i32, cy: i32, r: i32, tile_id: u8| {
         for dy in -r..=r {
             for dx in -r..=r {
                 if dx * dx + dy * dy <= r * r {
                     let tx = cx + dx;
                     let ty = cy + dy;
-                    if tx >= 4 && ty >= 4 && tx < (MAP_W - 4) as i32 && ty < (MAP_H - 4) as i32 {
+                    if tx >= 5 && ty >= 5 && tx < (MAP_W - 5) as i32 && ty < (MAP_H - 5) as i32 {
                         grid[ty as usize * MAP_W + tx as usize] = tile_id;
                     }
                 }
@@ -641,33 +776,212 @@ fn generate_fujikasane_forest() -> (
         }
     };
 
-    let carve_path = |grid: &mut [u8], x0: i32, y0: i32, x1: i32, y1: i32, half_w: i32| {
-        let steps = ((x1 - x0).abs().max((y1 - y0).abs()) * 2).max(1);
+    // Helper: Carve narrow, organic winding mountain dirt trail bordered by tight grassy shoulders
+    let carve_winding_trail = |grid: &mut [u8],
+                               x0: i32,
+                               y0: i32,
+                               x1: i32,
+                               y1: i32,
+                               sway_amp: f32,
+                               freq: f32,
+                               phase: f32,
+                               half_w: i32| {
+        let dx_tot = (x1 - x0) as f32;
+        let dy_tot = (y1 - y0) as f32;
+        let len = (dx_tot * dx_tot + dy_tot * dy_tot).sqrt().max(1.0);
+        let perp_x = -dy_tot / len;
+        let perp_y = dx_tot / len;
+        let steps = (len * 2.2) as i32;
         for s in 0..=steps {
-            let t = s as f32 / steps as f32;
-            let sway = (t * PI * 2.0).sin() * 2.5;
-            let px = (x0 as f32 + (x1 - x0) as f32 * t + sway) as i32;
-            let py = (y0 as f32 + (y1 - y0) as f32 * t) as i32;
-            carve_circle(grid, px, py, half_w, TILE_PATH);
+            let t = s as f32 / steps.max(1) as f32;
+            let env = (t * PI).sin(); // Pin start & end cleanly at landmarks
+            let sway = ((t * PI * freq + phase).sin() * 0.72
+                + (t * PI * freq * 2.1 - phase * 0.6).cos() * 0.28)
+                * sway_amp
+                * env;
+            let px = (x0 as f32 + dx_tot * t + perp_x * sway).round() as i32;
+            let py = (y0 as f32 + dy_tot * t + perp_y * sway).round() as i32;
+            // Tight mossy clearing border (1 tile wider than narrow dirt tread)
+            for oy in -(half_w + 1)..=(half_w + 1) {
+                for ox in -(half_w + 1)..=(half_w + 1) {
+                    let d2 = ox * ox + oy * oy;
+                    let tx = px + ox;
+                    let ty = py + oy;
+                    if tx >= 5 && ty >= 5 && tx < (MAP_W - 5) as i32 && ty < (MAP_H - 5) as i32 {
+                        let idx = ty as usize * MAP_W + tx as usize;
+                        if d2 <= half_w * half_w {
+                            grid[idx] = TILE_PATH;
+                        } else if d2 <= (half_w + 1) * (half_w + 1) && grid[idx] == TILE_WALL {
+                            grid[idx] = TILE_GRASS;
+                        }
+                    }
+                }
+            }
         }
     };
 
-    carve_circle(&mut tiles, 64, 68, 9, TILE_PATH);
-    carve_circle(&mut tiles, 64, 62, 6, TILE_PATH);
-    carve_path(&mut tiles, 64, 68, 45, 44, 2);
-    carve_path(&mut tiles, 64, 68, 42, 74, 2);
-    carve_path(&mut tiles, 64, 68, 90, 66, 2);
-    carve_path(&mut tiles, 64, 68, 80, 92, 2);
-    carve_path(&mut tiles, 64, 60, 64, 22, 2);
-    carve_path(&mut tiles, 64, 74, 60, 108, 2);
+    // 3. Central Wisteria Torii Glade (96, 100) — cozy cramped sanctuary surrounded by ancient trees
+    carve_circle(&mut tiles, 96, 100, 9, TILE_GRASS);
+    carve_circle(&mut tiles, 96, 100, 6, TILE_PATH);
+    carve_circle(&mut tiles, 96, 93, 5, TILE_PATH);
 
-    // 4. Large Frozen Lake Landmark (Tile 2 — Momentum & Velocity Interpolation)
-    let lake_cx = 44i32;
-    let lake_cy = 36i32;
-    for dy in -12..=12 {
-        for dx in -16..=16 {
-            let nx = dx as f32 / 15.0;
-            let ny = dy as f32 / 11.0;
+    // 4. Carve Cramped Winding Dirt Trails connecting all 5 landmarks & outer forest loops!
+    // Central -> NW Frozen Lake (52, 54)
+    carve_winding_trail(&mut tiles, 96, 94, 62, 62, 6.0, 2.2, 0.4, 1);
+    // Central -> West Woodcutter's Cabin (48, 108)
+    carve_winding_trail(&mut tiles, 92, 100, 48, 110, 5.5, 2.5, 1.1, 1);
+    // Central -> East Ruined Mountain Shrine (142, 86)
+    carve_winding_trail(&mut tiles, 100, 98, 142, 88, 6.0, 2.0, -0.7, 1);
+    // Central -> SE Wisteria Guardhouse (131, 146)
+    carve_winding_trail(&mut tiles, 98, 104, 131, 146, 6.5, 2.3, 0.9, 1);
+    // Central -> SW Weathered Tea Shed (56, 152)
+    carve_winding_trail(&mut tiles, 94, 104, 56, 152, 6.0, 2.4, -1.2, 1);
+    // Central -> Northern Wisteria Ridge (96, 32)
+    carve_winding_trail(&mut tiles, 96, 92, 96, 32, 6.5, 2.6, 0.3, 1);
+    // Northern Ridge -> NE Mossy Watchtower (147, 46)
+    carve_winding_trail(&mut tiles, 96, 36, 147, 46, 5.0, 2.0, 1.4, 1);
+    // NE Watchtower -> East Ruined Shrine (142, 88)
+    carve_winding_trail(&mut tiles, 147, 46, 142, 88, 4.5, 2.0, -0.5, 1);
+    // East Shrine -> SE Guardhouse (131, 146)
+    carve_winding_trail(&mut tiles, 142, 88, 131, 146, 5.5, 2.1, 0.8, 1);
+    // SE Guardhouse -> SW Tea Shed (56, 152)
+    carve_winding_trail(&mut tiles, 131, 148, 56, 154, 6.0, 2.4, -0.4, 1);
+    // SW Tea Shed -> West Woodcutter's Cabin (48, 110)
+    carve_winding_trail(&mut tiles, 56, 150, 48, 110, 5.0, 2.2, 1.3, 1);
+    // West Cabin -> Frozen Lake South Shore (52, 66)
+    carve_winding_trail(&mut tiles, 48, 104, 52, 66, 4.5, 2.1, -0.9, 1);
+    // Frozen Lake East Shore -> Northern Ridge (96, 36)
+    carve_winding_trail(&mut tiles, 64, 48, 96, 34, 4.5, 1.8, 0.6, 1);
+
+    // 5. Flowing Mountain Rivers (TILE_WATER = 6, blocking via slide_along_wall + reflections/shimmer!)
+    // Main River: NE Mountain Gorge (178, 18) -> winds south of Shrine & Central Torii -> SW Gorge (22, 180)
+    let main_river_pts: &[(f32, f32)] = &[
+        (178.0, 18.0),
+        (164.0, 52.0),
+        (158.0, 108.0),
+        (138.0, 120.0),
+        (112.0, 124.0),
+        (82.0, 128.0),
+        (76.0, 158.0),
+        (46.0, 174.0),
+        (20.0, 182.0),
+    ];
+    let carve_river = |grid: &mut [u8], pts: &[(f32, f32)], half_w: f32| {
+        for seg in 0..(pts.len() - 1) {
+            let (x0, y0) = pts[seg];
+            let (x1, y1) = pts[seg + 1];
+            let dx = x1 - x0;
+            let dy = y1 - y0;
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            let perp_x = -dy / len;
+            let perp_y = dx / len;
+            let steps = (len * 2.5) as i32;
+            for s in 0..=steps {
+                let t = s as f32 / steps.max(1) as f32;
+                let meander = (t * PI * 2.0 + seg as f32 * 1.1).sin() * 2.2 * (t * PI).sin();
+                let rx = x0 + dx * t + perp_x * meander;
+                let ry = y0 + dy * t + perp_y * meander;
+                let r_int = (half_w.ceil() as i32) + 1;
+                for oy in -r_int..=r_int {
+                    for ox in -r_int..=r_int {
+                        let tx = rx.round() as i32 + ox;
+                        let ty = ry.round() as i32 + oy;
+                        if tx >= 4 && ty >= 4 && tx < (MAP_W - 4) as i32 && ty < (MAP_H - 4) as i32 {
+                            let d = (ox as f32).hypot(oy as f32);
+                            let idx = ty as usize * MAP_W + tx as usize;
+                            if d <= half_w {
+                                grid[idx] = TILE_WATER;
+                            } else if d <= half_w + 1.1 && grid[idx] == TILE_WALL {
+                                // Clear narrow muddy riverbank so water edges feel open and natural
+                                grid[idx] = TILE_GRASS;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    carve_river(&mut tiles, main_river_pts, 1.85);
+
+    // Secondary Western Mountain Stream: drains Frozen Lake South Shore -> flows between West Cabin & Central Glade -> joins Main River
+    let west_stream_pts: &[(f32, f32)] = &[
+        (56.0, 66.0),
+        (68.0, 86.0),
+        (73.0, 104.0),
+        (82.0, 128.0),
+    ];
+    carve_river(&mut tiles, west_stream_pts, 1.35);
+
+    // 6. Walkable 3/4 Wooden Bridges (TILE_BRIDGE = 7) cleanly spanning every trail/river crossing!
+    let mut bridges = Vec::new();
+    let bridge_specs: &[(usize, usize, usize, usize, bool)] = &[
+        // (tx, ty, tw, th, horizontal)
+        (67, 98, 11, 3, true),   // West Stream Bridge: Central Glade <-> Woodcutter's Cabin
+        (106, 117, 4, 12, false), // South-East River Bridge: Central Glade <-> Wisteria Guardhouse
+        (78, 121, 4, 12, false), // South-West River Bridge: Central Glade <-> Weathered Tea Shed
+        (134, 114, 4, 12, false), // East River Bridge: Ruined Mountain Shrine <-> Wisteria Guardhouse
+        (70, 151, 11, 3, true),   // Southern Loop Bridge: Tea Shed <-> Wisteria Guardhouse
+        (156, 44, 12, 3, true),  // Northeast Gorge Bridge: near Mossy Watchtower
+    ];
+    for &(bx, by, bw, bh, horizontal) in bridge_specs {
+        for dy in 0..bh {
+            for dx in 0..bw {
+                let tx = bx + dx;
+                let ty = by + dy;
+                if tx < MAP_W - 4 && ty < MAP_H - 4 {
+                    set(&mut tiles, tx, ty, TILE_BRIDGE);
+                }
+            }
+        }
+        // Guarantee clear walkable dirt approaches at BOTH ends of every bridge!
+        if horizontal {
+            for dy in 0..bh {
+                for pad in 1..=4 {
+                    if bx >= pad {
+                        set(&mut tiles, bx - pad, by + dy, TILE_PATH);
+                    }
+                    if bx + bw + pad - 1 < MAP_W - 4 {
+                        set(&mut tiles, bx + bw + pad - 1, by + dy, TILE_PATH);
+                    }
+                }
+            }
+        } else {
+            for dx in 0..bw {
+                for pad in 1..=4 {
+                    if by >= pad {
+                        set(&mut tiles, bx + dx, by - pad, TILE_PATH);
+                    }
+                    if by + bh + pad - 1 < MAP_H - 4 {
+                        set(&mut tiles, bx + dx, by + bh + pad - 1, TILE_PATH);
+                    }
+                }
+            }
+        }
+        bridges.push(Bridge {
+            x: bx as f32 * TILE_SIZE,
+            y: by as f32 * TILE_SIZE,
+            w: bw as f32 * TILE_SIZE,
+            h: bh as f32 * TILE_SIZE,
+            horizontal,
+        });
+    }
+    // Short guaranteed dirt connectors linking bridgeheads cleanly into adjacent main trails
+    carve_winding_trail(&mut tiles, 78, 99, 92, 100, 1.5, 1.0, 0.0, 1);
+    carve_winding_trail(&mut tiles, 66, 99, 48, 108, 2.0, 1.2, 0.4, 1);
+    carve_winding_trail(&mut tiles, 108, 116, 98, 104, 1.5, 1.0, 0.2, 1);
+    carve_winding_trail(&mut tiles, 108, 130, 130, 145, 2.0, 1.2, -0.3, 1);
+    carve_winding_trail(&mut tiles, 80, 120, 94, 104, 1.5, 1.0, 0.1, 1);
+    carve_winding_trail(&mut tiles, 80, 134, 56, 152, 2.0, 1.3, 0.5, 1);
+    carve_winding_trail(&mut tiles, 136, 113, 142, 88, 1.8, 1.0, -0.2, 1);
+    carve_winding_trail(&mut tiles, 136, 127, 131, 144, 1.5, 1.0, 0.3, 1);
+
+    // 7. Frozen Lake Landmark (Tile 2 — Preserves Momentum & Velocity Interpolation!)
+    let lake_cx = 52i32;
+    let lake_cy = 54i32;
+    for dy in -13..=13 {
+        for dx in -17..=17 {
+            let nx = dx as f32 / 16.0;
+            let ny = dy as f32 / 12.0;
             let ripple = ((dx as f32 * 0.35).sin() * (dy as f32 * 0.4).cos()) * 0.12;
             if nx * nx + ny * ny + ripple <= 1.0 {
                 let tx = (lake_cx + dx) as usize;
@@ -678,25 +992,30 @@ fn generate_fujikasane_forest() -> (
             }
         }
     }
+    // Central mossy stone islet in Frozen Lake
     for dy in -1..=1 {
         for dx in -1..=1 {
             set(&mut tiles, (lake_cx + dx) as usize, (lake_cy + dy) as usize, TILE_WALL);
         }
     }
-    carve_circle(&mut tiles, lake_cx + 10, lake_cy + 10, 4, TILE_PATH);
+    carve_circle(&mut tiles, lake_cx + 12, lake_cy + 10, 4, TILE_PATH);
 
-    // 5. Three Enterable Forest Structures with Roof Fade AABBs
+    // 8. Five Distinct 3/4 Enterable Forest Structures (with Roof Fade AABBs + Porch/Steps!)
     let mut buildings = Vec::new();
-    let building_specs: &[(u8, &str, usize, usize, usize, usize)] = &[
-        (1, "Woodcutter's Hut", 37, 65, 10, 8),
-        (2, "Ruined Mountain Shrine", 84, 56, 12, 9),
-        (3, "Wisteria Guardhouse", 76, 84, 10, 8),
+    let building_specs: &[(u8, u8, &str, usize, usize, usize, usize)] = &[
+        (1, 0, "Woodcutter's Cabin", 43, 102, 10, 8),
+        (2, 1, "Ruined Mountain Shrine", 136, 78, 12, 9),
+        (3, 2, "Wisteria Guardhouse", 126, 138, 10, 8),
+        (4, 3, "Weathered Tea Shed", 51, 146, 9, 7),
+        (5, 4, "Mossy Watchtower Cottage", 142, 38, 10, 8),
     ];
 
-    for &(id, name, bx, by, bw, bh) in building_specs {
-        for y in (by.saturating_sub(2))..=(by + bh + 1).min(MAP_H - 4) {
-            for x in (bx.saturating_sub(2))..=(bx + bw + 1).min(MAP_W - 4) {
-                if tiles[y * MAP_W + x] == TILE_WALL {
+    for &(id, style, name, bx, by, bw, bh) in building_specs {
+        // Clear cramped courtyard around each building so walls, eaves, and porches are navigable
+        for y in (by.saturating_sub(3))..=(by + bh + 3).min(MAP_H - 5) {
+            for x in (bx.saturating_sub(3))..=(bx + bw + 3).min(MAP_W - 5) {
+                let t = tiles[y * MAP_W + x];
+                if t == TILE_WALL || t == TILE_WATER {
                     tiles[y * MAP_W + x] = TILE_GRASS;
                 }
             }
@@ -709,20 +1028,25 @@ fn generate_fujikasane_forest() -> (
                 set(&mut tiles, tx, ty, if is_border { TILE_WALL } else { TILE_FLOOR });
             }
         }
-        let door_x = bx + bw / 2 - 1;
-        set(&mut tiles, door_x, by + bh - 1, TILE_FLOOR);
-        set(&mut tiles, door_x + 1, by + bh - 1, TILE_FLOOR);
-        set(&mut tiles, door_x, by + bh, TILE_PATH);
-        set(&mut tiles, door_x + 1, by + bh, TILE_PATH);
+        // Front south doorway + dirt threshold porch
+        let door_tx = bx + bw / 2 - 1;
+        set(&mut tiles, door_tx, by + bh - 1, TILE_FLOOR);
+        set(&mut tiles, door_tx + 1, by + bh - 1, TILE_FLOOR);
+        set(&mut tiles, door_tx, by + bh, TILE_PATH);
+        set(&mut tiles, door_tx + 1, by + bh, TILE_PATH);
+        set(&mut tiles, door_tx, by + bh + 1, TILE_PATH);
+        set(&mut tiles, door_tx + 1, by + bh + 1, TILE_PATH);
 
+        // Side entrance doorway
         let side_y = by + bh / 2 - 1;
-        let side_x = if bx < 64 { bx + bw - 1 } else { bx };
+        let side_x = if bx < 96 { bx + bw - 1 } else { bx };
         set(&mut tiles, side_x, side_y, TILE_FLOOR);
         set(&mut tiles, side_x, side_y + 1, TILE_FLOOR);
 
         buildings.push(Building {
             id,
             name: name.to_string(),
+            style,
             interior_x: (bx + 1) as f32 * TILE_SIZE,
             interior_y: (by + 1) as f32 * TILE_SIZE,
             interior_w: (bw - 2) as f32 * TILE_SIZE,
@@ -731,51 +1055,106 @@ fn generate_fujikasane_forest() -> (
             roof_y: by as f32 * TILE_SIZE,
             roof_w: bw as f32 * TILE_SIZE,
             roof_h: bh as f32 * TILE_SIZE,
+            door_x: door_tx as f32 * TILE_SIZE,
+            door_w: 2.0 * TILE_SIZE,
             roof_alpha: 1.0,
         });
     }
 
-    // 6. Central Wisteria Torii Gate Pillars
-    set(&mut tiles, 62, 62, TILE_WALL);
-    set(&mut tiles, 66, 62, TILE_WALL);
-    let torii = [64.5 * TILE_SIZE, 62.5 * TILE_SIZE];
+    // 9. Scattered Walkable Rain Puddles (TILE_PUDDLE = 8) along damp trails & clearings
+    for _ in 0..78 {
+        let px = rng.range(10.0, (MAP_W - 10) as f32) as usize;
+        let py = rng.range(10.0, (MAP_H - 10) as f32) as usize;
+        let base_t = tiles[py * MAP_W + px];
+        if base_t != TILE_PATH && base_t != TILE_GRASS {
+            continue;
+        }
+        // Keep exact spawn tile dry, allow puddles right nearby in the glade so reflections are immediately visible!
+        if (px as f32 - SPAWN_TILE_X).abs() < 2.0 && (py as f32 - SPAWN_TILE_Y).abs() < 2.0 {
+            continue;
+        }
+        let pw = (rng.next_u64() % 2 + 1) as usize;
+        let ph = (rng.next_u64() % 2 + 1) as usize;
+        for dy in 0..ph {
+            for dx in 0..pw {
+                let tx = px + dx;
+                let ty = py + dy;
+                if tx < MAP_W - 6 && ty < MAP_H - 6 {
+                    let t = tiles[ty * MAP_W + tx];
+                    if t == TILE_PATH || t == TILE_GRASS {
+                        set(&mut tiles, tx, ty, TILE_PUDDLE);
+                    }
+                }
+            }
+        }
+    }
+    // Guarantee atmospheric rain puddles near the Central Torii Glade so reflections & shimmer shine right at start!
+    set(&mut tiles, 92, 102, TILE_PUDDLE);
+    set(&mut tiles, 93, 102, TILE_PUDDLE);
+    set(&mut tiles, 92, 103, TILE_PUDDLE);
+    set(&mut tiles, 100, 96, TILE_PUDDLE);
+    set(&mut tiles, 101, 96, TILE_PUDDLE);
 
-    // 7. Stone & Wisteria Lanterns
+    // 10. Central Wisteria Torii Gate Pillars (94, 93) & (98, 93)
+    set(&mut tiles, 94, 93, TILE_WALL);
+    set(&mut tiles, 98, 93, TILE_WALL);
+    let torii = [96.5 * TILE_SIZE, 93.5 * TILE_SIZE];
+
+    // 11. Stone & Wisteria Lanterns guiding the narrow trails, bridges & shrines
     let lanterns = vec![
-        Lantern { x: 61.5 * TILE_SIZE, y: 64.5 * TILE_SIZE, kind: 0 },
-        Lantern { x: 67.5 * TILE_SIZE, y: 64.5 * TILE_SIZE, kind: 0 },
-        Lantern { x: 60.5 * TILE_SIZE, y: 71.5 * TILE_SIZE, kind: 1 },
-        Lantern { x: 68.5 * TILE_SIZE, y: 71.5 * TILE_SIZE, kind: 1 },
-        Lantern { x: 54.5 * TILE_SIZE, y: 54.5 * TILE_SIZE, kind: 0 },
-        Lantern { x: 46.5 * TILE_SIZE, y: 47.5 * TILE_SIZE, kind: 1 },
-        Lantern { x: 35.5 * TILE_SIZE, y: 44.5 * TILE_SIZE, kind: 0 },
-        Lantern { x: 54.5 * TILE_SIZE, y: 31.5 * TILE_SIZE, kind: 1 },
-        Lantern { x: 41.5 * TILE_SIZE, y: 74.0 * TILE_SIZE, kind: 0 },
-        Lantern { x: 42.0 * TILE_SIZE, y: 68.5 * TILE_SIZE, kind: 0 },
-        Lantern { x: 89.5 * TILE_SIZE, y: 66.0 * TILE_SIZE, kind: 0 },
-        Lantern { x: 89.5 * TILE_SIZE, y: 60.5 * TILE_SIZE, kind: 1 },
-        Lantern { x: 80.5 * TILE_SIZE, y: 93.0 * TILE_SIZE, kind: 0 },
-        Lantern { x: 81.0 * TILE_SIZE, y: 87.5 * TILE_SIZE, kind: 0 },
-        Lantern { x: 64.5 * TILE_SIZE, y: 28.5 * TILE_SIZE, kind: 1 },
-        Lantern { x: 57.5 * TILE_SIZE, y: 102.5 * TILE_SIZE, kind: 1 },
+        // Central Wisteria Torii Glade
+        Lantern { x: 93.5 * TILE_SIZE, y: 95.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 99.5 * TILE_SIZE, y: 95.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 91.5 * TILE_SIZE, y: 104.5 * TILE_SIZE, kind: 1 },
+        Lantern { x: 101.5 * TILE_SIZE, y: 104.5 * TILE_SIZE, kind: 1 },
+        // West Stream Bridge & Woodcutter's Cabin
+        Lantern { x: 78.5 * TILE_SIZE, y: 98.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 68.5 * TILE_SIZE, y: 98.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 47.5 * TILE_SIZE, y: 111.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 48.0 * TILE_SIZE, y: 105.5 * TILE_SIZE, kind: 0 },
+        // NW Trail & Frozen Lake Shore
+        Lantern { x: 78.5 * TILE_SIZE, y: 74.5 * TILE_SIZE, kind: 1 },
+        Lantern { x: 63.5 * TILE_SIZE, y: 63.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 42.5 * TILE_SIZE, y: 62.5 * TILE_SIZE, kind: 1 },
+        Lantern { x: 64.5 * TILE_SIZE, y: 46.5 * TILE_SIZE, kind: 1 },
+        // East Trail & Ruined Mountain Shrine
+        Lantern { x: 118.5 * TILE_SIZE, y: 94.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 141.5 * TILE_SIZE, y: 88.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 141.5 * TILE_SIZE, y: 82.5 * TILE_SIZE, kind: 1 },
+        // South River Bridges & Wisteria Guardhouse
+        Lantern { x: 108.0 * TILE_SIZE, y: 116.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 130.5 * TILE_SIZE, y: 147.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 131.0 * TILE_SIZE, y: 141.5 * TILE_SIZE, kind: 1 },
+        // SW River Bridge & Weathered Tea Shed
+        Lantern { x: 80.0 * TILE_SIZE, y: 120.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 55.5 * TILE_SIZE, y: 154.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 70.5 * TILE_SIZE, y: 151.5 * TILE_SIZE, kind: 1 },
+        // Northern Ridge & NE Mossy Watchtower
+        Lantern { x: 96.5 * TILE_SIZE, y: 62.5 * TILE_SIZE, kind: 1 },
+        Lantern { x: 96.5 * TILE_SIZE, y: 36.5 * TILE_SIZE, kind: 1 },
+        Lantern { x: 146.5 * TILE_SIZE, y: 47.5 * TILE_SIZE, kind: 0 },
+        Lantern { x: 156.5 * TILE_SIZE, y: 44.5 * TILE_SIZE, kind: 0 },
     ];
 
-    // 8. Medicinal Forest Herbs at Landmarks (Section 6.3)
+    // 12. Medicinal Forest Herbs at Landmarks
     let herb_coords: &[(f32, f32)] = &[
-        (60.5, 67.5), // West of Central Torii Clearing
-        (41.5, 69.5), // Inside Woodcutter's Hut
-        (53.5, 48.5), // Frozen Lake South Shore
-        (33.5, 39.5), // Frozen Lake West Glade
-        (89.5, 59.5), // Inside Ruined Mountain Shrine
-        (81.5, 88.5), // Inside Wisteria Guardhouse
-        (64.5, 31.5), // Northern Wisteria Grove
-        (58.5, 98.5), // Southern Forest Path
+        (91.5, 99.5),   // West of Central Torii Glade
+        (47.5, 106.5),  // Inside Woodcutter's Cabin
+        (64.5, 65.5),   // Frozen Lake South Shore
+        (39.5, 52.5),   // Frozen Lake West Bank
+        (141.5, 82.5),  // Inside Ruined Mountain Shrine
+        (131.5, 142.5), // Inside Wisteria Guardhouse
+        (55.5, 149.5),  // Inside Weathered Tea Shed
+        (147.5, 42.5),  // Inside Mossy Watchtower Cottage
+        (96.5, 38.5),   // Northern Wisteria Ridge
+        (110.5, 132.5), // Southern Riverbank Glade
     ];
     let mut herbs = Vec::new();
     for (idx, &(hx, hy)) in herb_coords.iter().enumerate() {
         let tx = hx as usize;
         let ty = hy as usize;
-        if tiles[ty * MAP_W + tx] == TILE_WALL {
+        let t = tiles[ty * MAP_W + tx];
+        if t == TILE_WALL || t == TILE_WATER {
             set(&mut tiles, tx, ty, TILE_GRASS);
         }
         herbs.push(MedicinalHerb {
@@ -787,40 +1166,222 @@ fn generate_fujikasane_forest() -> (
         });
     }
 
-    // 9. Layer 3 Overhead Tree Canopies (1.22x Parallax)
+    // Helper to avoid placing forest tree props on top of buildings or Torii pillars
+    let is_building_or_torii = |tx: usize, ty: usize| -> bool {
+        if (tx == 94 || tx == 98) && ty == 93 {
+            return true;
+        }
+        let wx = tx as f32 * TILE_SIZE + 8.0;
+        let wy = ty as f32 * TILE_SIZE + 8.0;
+        buildings.iter().any(|b| {
+            wx >= b.roof_x - 8.0
+                && wx <= b.roof_x + b.roof_w + 8.0
+                && wy >= b.roof_y - 8.0
+                && wy <= b.roof_y + b.roof_h + 10.0
+        })
+    };
+
+    // 13. Rich Y-Sorted 3/4 World Props (5 Varied Trees + Bushes, Tall Grass, Fallen Logs, Boulders, Crates, Pebbles)
+    let mut props = Vec::new();
+    for ty in 3..(MAP_H - 3) {
+        for tx in 3..(MAP_W - 3) {
+            let t = tiles[ty * MAP_W + tx];
+            if is_building_or_torii(tx, ty) {
+                continue;
+            }
+            let h = ((tx as u64).wrapping_mul(73856093) ^ (ty as u64).wrapping_mul(19349663) ^ 0x5A17)
+                & 0xFFFF_FFFF;
+
+            if t == TILE_WALL {
+                // Lake central islet gets mossy boulders instead of giant trees
+                if (tx as i32 - lake_cx).abs() <= 2 && (ty as i32 - lake_cy).abs() <= 2 {
+                    if tx as i32 == lake_cx && ty as i32 == lake_cy {
+                        props.push(WorldProp {
+                            x: (tx as f32 + 0.5) * TILE_SIZE,
+                            y: (ty as f32 + 0.85) * TILE_SIZE,
+                            kind: 8, // Mossy Boulder
+                            variant: 0,
+                            flip_x: false,
+                        });
+                    }
+                    continue;
+                }
+
+                // Check if this wall tile borders walkable space (forest edge gets lush varied trees!)
+                let borders_open = tiles[(ty - 1) * MAP_W + tx] != TILE_WALL
+                    || tiles[(ty + 1) * MAP_W + tx] != TILE_WALL
+                    || tiles[ty * MAP_W + (tx - 1)] != TILE_WALL
+                    || tiles[ty * MAP_W + (tx + 1)] != TILE_WALL;
+
+                // Staggered organic placement so tree trunks overlap naturally in 3/4 without noisy grid alignment
+                let keep_prob = if borders_open {
+                    (tx + ty) % 2 == 0 || (h % 5 == 0)
+                } else {
+                    (tx % 2 == 0 && ty % 2 == 0) || (h % 7 == 0)
+                };
+                if !keep_prob {
+                    continue;
+                }
+
+                let jx = ((h % 9) as f32 - 4.0) * 0.7;
+                let jy = (((h >> 4) % 7) as f32 - 3.0) * 0.6;
+                let px = (tx as f32 + 0.5) * TILE_SIZE + jx;
+                let py = (ty as f32 + 0.88) * TILE_SIZE + jy;
+
+                // Occasional mossy boulder embedded in forest thickets
+                let roll = h % 100;
+                let kind = if roll < 9 {
+                    8 // Mossy Boulder
+                } else if roll < 22 {
+                    0 // Short Sapling
+                } else if roll < 48 {
+                    1 // Medium Mountain Pine
+                } else if roll < 72 {
+                    2 // Tall Ancient Cedar
+                } else if roll < 88 {
+                    3 // Wide Gnarled Oak
+                } else {
+                    4 // Wisteria Tree!
+                };
+
+                props.push(WorldProp {
+                    x: px,
+                    y: py,
+                    kind,
+                    variant: ((h >> 8) % 3) as u8,
+                    flip_x: ((h >> 12) & 1) == 1,
+                });
+            } else if t == TILE_GRASS {
+                // Forest ground details: bushes, tall grass clusters, fallen logs, pebbles along edges!
+                let near_wall = tiles[(ty - 1) * MAP_W + tx] == TILE_WALL
+                    || tiles[(ty + 1) * MAP_W + tx] == TILE_WALL
+                    || tiles[ty * MAP_W + (tx - 1)] == TILE_WALL
+                    || tiles[ty * MAP_W + (tx + 1)] == TILE_WALL;
+                let near_water = tiles[(ty - 1) * MAP_W + tx] == TILE_WATER
+                    || tiles[(ty + 1) * MAP_W + tx] == TILE_WATER
+                    || tiles[ty * MAP_W + (tx - 1)] == TILE_WATER
+                    || tiles[ty * MAP_W + (tx + 1)] == TILE_WATER;
+
+                let px = (tx as f32 + 0.5) * TILE_SIZE + ((h % 7) as f32 - 3.0);
+                let py = (ty as f32 + 0.80) * TILE_SIZE + (((h >> 3) % 5) as f32 - 2.0);
+
+                if near_wall && h % 7 == 0 {
+                    let kind = match (h >> 6) % 5 {
+                        0 | 1 => 5, // Dense Bush
+                        2 => 7,     // Fallen Broken Log
+                        3 => 6,     // Tall Grass Cluster
+                        _ => 10,    // Pebbles & Forest Debris
+                    };
+                    props.push(WorldProp {
+                        x: px,
+                        y: py,
+                        kind,
+                        variant: ((h >> 10) % 3) as u8,
+                        flip_x: ((h >> 13) & 1) == 1,
+                    });
+                } else if near_water && h % 6 == 0 {
+                    props.push(WorldProp {
+                        x: px,
+                        y: py,
+                        kind: if (h >> 5) % 2 == 0 { 6 } else { 10 }, // Riverbank reeds or pebbles
+                        variant: ((h >> 9) % 3) as u8,
+                        flip_x: ((h >> 12) & 1) == 1,
+                    });
+                } else if h % 23 == 0 {
+                    props.push(WorldProp {
+                        x: px,
+                        y: py,
+                        kind: if (h >> 7) % 3 == 0 { 6 } else { 10 },
+                        variant: ((h >> 11) % 3) as u8,
+                        flip_x: ((h >> 14) & 1) == 1,
+                    });
+                }
+            } else if t == TILE_PATH && h % 29 == 0 {
+                // Sparse trail pebbles & forest debris
+                props.push(WorldProp {
+                    x: (tx as f32 + 0.5) * TILE_SIZE + ((h % 7) as f32 - 3.0),
+                    y: (ty as f32 + 0.72) * TILE_SIZE,
+                    kind: 10,
+                    variant: ((h >> 8) % 3) as u8,
+                    flip_x: ((h >> 12) & 1) == 1,
+                });
+            }
+        }
+    }
+
+    // Place wooden porch crates / split-rail fences beside each of the 5 buildings for lived-in 3/4 detail
+    for b in &buildings {
+        props.push(WorldProp {
+            x: b.roof_x + 12.0,
+            y: b.roof_y + b.roof_h + 7.0,
+            kind: 9, // Wooden Crate / Fence
+            variant: b.style % 3,
+            flip_x: false,
+        });
+        props.push(WorldProp {
+            x: b.roof_x + b.roof_w - 12.0,
+            y: b.roof_y + b.roof_h + 7.0,
+            kind: 9,
+            variant: (b.style + 1) % 3,
+            flip_x: true,
+        });
+    }
+
+    // 14. Layer 3 Overhead Tree Canopies (1.22x Parallax — expanded across 192x192 forest)
     let mut canopies = Vec::new();
-    for _ in 0..95 {
-        let cx = rng.range(80.0, WORLD_W - 80.0);
-        let cy = rng.range(80.0, WORLD_H - 80.0);
+    for _ in 0..175 {
+        let cx = rng.range(96.0, WORLD_W - 96.0);
+        let cy = rng.range(96.0, WORLD_H - 96.0);
         let d_lake = Vec2::new(cx, cy)
             .sub(Vec2::new(lake_cx as f32 * TILE_SIZE, lake_cy as f32 * TILE_SIZE))
             .norm();
-        if d_lake < 190.0 {
+        if d_lake < 210.0 {
             continue;
         }
         let over_building = buildings.iter().any(|b| {
-            cx >= b.roof_x - 32.0
-                && cx <= b.roof_x + b.roof_w + 32.0
-                && cy >= b.roof_y - 32.0
-                && cy <= b.roof_y + b.roof_h + 32.0
+            cx >= b.roof_x - 36.0
+                && cx <= b.roof_x + b.roof_w + 36.0
+                && cy >= b.roof_y - 36.0
+                && cy <= b.roof_y + b.roof_h + 36.0
         });
         if over_building {
             continue;
         }
-        let d_spawn = Vec2::new(cx, cy).sub(Vec2::new(64.0 * TILE_SIZE, 68.0 * TILE_SIZE)).norm();
-        if d_spawn < 110.0 {
+        let d_spawn = Vec2::new(cx, cy)
+            .sub(Vec2::new(SPAWN_TILE_X * TILE_SIZE, SPAWN_TILE_Y * TILE_SIZE))
+            .norm();
+        if d_spawn < 120.0 {
+            continue;
+        }
+        // Only place overhead canopy silhouettes near dense forest wall zones
+        let tx = (cx / TILE_SIZE).clamp(0.0, (MAP_W - 1) as f32) as usize;
+        let ty = (cy / TILE_SIZE).clamp(0.0, (MAP_H - 1) as f32) as usize;
+        if tiles[ty * MAP_W + tx] != TILE_WALL {
             continue;
         }
         canopies.push(CanopyProp {
             x: cx,
             y: cy,
             radius: rng.range(26.0, 44.0),
-            kind: if rng.next_f32() < 0.28 { 1 } else { 0 },
+            kind: if rng.next_f32() < 0.30 { 1 } else { 0 },
         });
     }
 
     let lake_center = [lake_cx as f32 * TILE_SIZE, lake_cy as f32 * TILE_SIZE];
-    (tiles, buildings, lanterns, canopies, herbs, torii, lake_center)
+    (tiles, buildings, bridges, props, lanterns, canopies, herbs, torii, lake_center)
+}
+
+fn is_wall_only_tiles(tiles: &[u8], px: f32, py: f32) -> bool {
+    if px < TILE_SIZE * 2.0
+        || py < TILE_SIZE * 2.0
+        || px >= WORLD_W - TILE_SIZE * 2.0
+        || py >= WORLD_H - TILE_SIZE * 2.0
+    {
+        return true;
+    }
+    let tx = (px.floor() as i32).div_euclid(TILE_SIZE as i32).clamp(0, (MAP_W - 1) as i32) as usize;
+    let ty = (py.floor() as i32).div_euclid(TILE_SIZE as i32).clamp(0, (MAP_H - 1) as i32) as usize;
+    tiles[ty * MAP_W + tx] == TILE_WALL
 }
 
 fn is_solid_tiles(tiles: &[u8], px: f32, py: f32) -> bool {
@@ -833,7 +1394,9 @@ fn is_solid_tiles(tiles: &[u8], px: f32, py: f32) -> bool {
     }
     let tx = (px.floor() as i32).div_euclid(TILE_SIZE as i32).clamp(0, (MAP_W - 1) as i32) as usize;
     let ty = (py.floor() as i32).div_euclid(TILE_SIZE as i32).clamp(0, (MAP_H - 1) as i32) as usize;
-    tiles[ty * MAP_W + tx] == TILE_WALL
+    let t = tiles[ty * MAP_W + tx];
+    // Both forest walls/cliffs/building walls AND flowing rivers (TILE_WATER) block walking via slide_along_wall!
+    t == TILE_WALL || t == TILE_WATER
 }
 
 fn hits_wall_tiles(tiles: &[u8], cx: f32, cy: f32) -> bool {
@@ -886,14 +1449,16 @@ fn skill_sp_cost(skill_id: u8) -> f32 {
 }
 
 fn skill_base_cd(skill_id: u8) -> f32 {
+    // Update 1 Section 2.1: +10 seconds added across all active & ultimate skill cooldowns!
     match skill_id {
-        1 => 3.4,
-        2 => 4.8,
-        3 => 8.5,
-        4 => 5.2,
-        5 => 7.2,
-        6 => 7.8,
-        _ => 1.0,
+        1 => 13.4,
+        2 => 14.8,
+        3 => 18.5,
+        4 => 15.2,
+        5 => 17.2,
+        6 => 17.8,
+        7 | 8 => ULT_COOLDOWN_SEC,
+        _ => 11.0,
     }
 }
 
@@ -913,9 +1478,11 @@ fn skill_atk_multiplier(skill_id: u8) -> f32 {
 
 #[wasm_bindgen]
 pub struct GameEngine {
-    // Seamless 128x128 Open World
+    // Seamless 192x192 Cramped Winding Mount Fujikasane Open World
     tiles: Vec<u8>,
     buildings: Vec<Building>,
+    bridges: Vec<Bridge>,
+    props: Vec<WorldProp>,
     lanterns: Vec<Lantern>,
     canopies: Vec<CanopyProp>,
     herbs: Vec<MedicinalHerb>,
@@ -933,6 +1500,7 @@ pub struct GameEngine {
     player_facing: u8,
     player_anim: f32,
     aim_dir: Vec2,
+    move_dir: Vec2, // Strict WASD movement unit vector for Minimap directional triangle (Section 4.2)
     mouse_world: Vec2,
     input_mask: u8,
     attack_held: bool,
@@ -948,17 +1516,22 @@ pub struct GameEngine {
     hp: f32,
     sp: f32,
     posture: f32,
+    posture_regen_delay: f32, // Strict 5.0s delay after attacking/dashing/blocking/hit (Section 2.2)
     ult: f32,
     has_light_item: bool,
     dash_timer: f32,
     dash_attack_window: f32,
     dash_dir: Vec2,
     cd_dash: f32,
+    player_dash_spam_count: u8,
+    player_dash_spam_timer: f32,
     iframe_timer: f32,
     hurt_flash: f32,
     combo_step: u8,
     heavy_combo_step: u8,
     attack_timer: f32,
+    attack_swing_anim: f32,
+    pending_attack: Option<PendingPlayerAttack>,
     combo_reset_timer: f32,
     rhythm_window_timer: f32,
     lock_on_id: Option<u32>,
@@ -968,6 +1541,8 @@ pub struct GameEngine {
     cd_q_max: f32,
     cd_e: f32,
     cd_e_max: f32,
+    cd_r: f32,
+    cd_r_max: f32,
     water_wheel_timer: f32,
     water_wheel_dir: Vec2,
     flowing_dance_timer: f32,
@@ -978,13 +1553,16 @@ pub struct GameEngine {
     constant_flux_tick: f32,
     constant_flux_hits: u32,
     constant_flux_angle: f32,
+    constant_flux_target_id: Option<u32>,
     hinokami_timer: f32,
 
-    // Phase 2 Cinematic, Struggle, Stealth, Anti-Camping & Teoni Boss
+    // Cinematic Execution, Struggle, Stealth, 30s Non-Interaction Escalation & Teoni Boss
     cinematic_timer: f32,
     cam_zoom: f32,
     cam_focus: Vec2,
     cinematic_grade: f32,
+    exec_state: ExecutionState,
+    parry_flashes: Vec<ParryFlash>,
     struggle: StruggleState,
     stealth_thread: StealthThread,
     camp_anchor: Vec2,
@@ -992,6 +1570,7 @@ pub struct GameEngine {
     anti_camp_waves: u32,
     teoni_spawned: bool,
     teoni_defeated: bool,
+    died_during_boss: bool,
     boss_banner: f32,
 
     // Progression & SQLite stats
@@ -1050,13 +1629,15 @@ pub struct GameEngine {
 impl GameEngine {
     #[wasm_bindgen(constructor)]
     pub fn new(pos_x: f32, pos_y: f32) -> Self {
-        let (tiles, buildings, lanterns, canopies, herbs, torii, frozen_lake_center) =
+        let (tiles, buildings, bridges, props, lanterns, canopies, herbs, torii, frozen_lake_center) =
             generate_fujikasane_forest();
-        let spawn = Vec2::new(64.0 * TILE_SIZE, 68.0 * TILE_SIZE);
+        let spawn = Vec2::new(SPAWN_TILE_X * TILE_SIZE, SPAWN_TILE_Y * TILE_SIZE);
 
         let mut engine = Self {
             tiles,
             buildings,
+            bridges,
+            props,
             lanterns,
             canopies,
             herbs,
@@ -1070,6 +1651,7 @@ impl GameEngine {
             player_facing: DIR_DOWN,
             player_anim: 0.0,
             aim_dir: Vec2::new(0.0, -1.0),
+            move_dir: Vec2::new(0.0, -1.0),
             mouse_world: Vec2::new(spawn.x, spawn.y - 48.0),
             input_mask: 0,
             attack_held: false,
@@ -1084,24 +1666,31 @@ impl GameEngine {
             hp: 100.0,
             sp: 100.0,
             posture: 10.0,
+            posture_regen_delay: 0.0,
             ult: 20.0,
             has_light_item: false,
             dash_timer: 0.0,
             dash_attack_window: 0.0,
             dash_dir: Vec2::new(0.0, -1.0),
             cd_dash: 0.0,
+            player_dash_spam_count: 0,
+            player_dash_spam_timer: 0.0,
             iframe_timer: 0.0,
             hurt_flash: 0.0,
             combo_step: 0,
             heavy_combo_step: 0,
             attack_timer: 0.0,
+            attack_swing_anim: 0.0,
+            pending_attack: None,
             combo_reset_timer: 0.0,
             rhythm_window_timer: 0.0,
             lock_on_id: None,
             cd_q: 0.0,
-            cd_q_max: 3.4,
+            cd_q_max: 13.4,
             cd_e: 0.0,
-            cd_e_max: 4.8,
+            cd_e_max: 14.8,
+            cd_r: 0.0,
+            cd_r_max: ULT_COOLDOWN_SEC,
             water_wheel_timer: 0.0,
             water_wheel_dir: Vec2::new(1.0, 0.0),
             flowing_dance_timer: 0.0,
@@ -1112,11 +1701,14 @@ impl GameEngine {
             constant_flux_tick: 0.0,
             constant_flux_hits: 0,
             constant_flux_angle: 0.0,
+            constant_flux_target_id: None,
             hinokami_timer: 0.0,
             cinematic_timer: 0.0,
             cam_zoom: 1.0,
             cam_focus: spawn,
             cinematic_grade: 0.0,
+            exec_state: ExecutionState::default(),
+            parry_flashes: Vec::new(),
             struggle: StruggleState::default(),
             stealth_thread: StealthThread::default(),
             camp_anchor: spawn,
@@ -1124,6 +1716,7 @@ impl GameEngine {
             anti_camp_waves: 0,
             teoni_spawned: false,
             teoni_defeated: false,
+            died_during_boss: false,
             boss_banner: 0.0,
             spotted: false,
             spotted_count: 0,
@@ -1228,7 +1821,7 @@ impl GameEngine {
             {
                 self.player_pos = Vec2::new(data.pos_x, data.pos_y);
             } else {
-                self.player_pos = Vec2::new(64.0 * TILE_SIZE, 68.0 * TILE_SIZE);
+                self.player_pos = Vec2::new(SPAWN_TILE_X * TILE_SIZE, SPAWN_TILE_Y * TILE_SIZE);
             }
 
             self.camp_anchor = self.player_pos;
@@ -1271,6 +1864,8 @@ impl GameEngine {
             tile_size: TILE_SIZE,
             tiles: self.tiles.clone(),
             buildings: self.buildings.clone(),
+            bridges: self.bridges.clone(),
+            props: self.props.clone(),
             lanterns: self.lanterns.clone(),
             canopies: self.canopies.clone(),
             torii: self.torii,
@@ -1282,22 +1877,27 @@ impl GameEngine {
     pub fn start_world(&mut self, keep_saved_pos: bool) {
         self.map_id = "mount_fujikasane".to_string();
         if !keep_saved_pos || self.hits_wall(self.player_pos.x, self.player_pos.y) {
-            self.player_pos = Vec2::new(64.0 * TILE_SIZE, 68.0 * TILE_SIZE);
+            self.player_pos = Vec2::new(SPAWN_TILE_X * TILE_SIZE, SPAWN_TILE_Y * TILE_SIZE);
         }
         self.player_vel = Vec2::new(0.0, 0.0);
         self.hp = self.max_hp();
         self.sp = self.max_sp();
         self.posture = 10.0;
+        self.posture_regen_delay = 0.0;
         self.ult = 20.0;
         self.has_light_item = false;
         self.dash_timer = 0.0;
         self.dash_attack_window = 0.0;
         self.cd_dash = 0.0;
+        self.player_dash_spam_count = 0;
+        self.player_dash_spam_timer = 0.0;
         self.iframe_timer = 0.5;
         self.hurt_flash = 0.0;
         self.combo_step = 0;
         self.heavy_combo_step = 0;
         self.attack_timer = 0.0;
+        self.attack_swing_anim = 0.0;
+        self.pending_attack = None;
         self.combo_reset_timer = 0.0;
         self.rhythm_window_timer = 0.0;
         self.guard_held = false;
@@ -1308,16 +1908,21 @@ impl GameEngine {
         self.lock_on_id = None;
         self.cd_q = 0.0;
         self.cd_e = 0.0;
+        self.cd_r = 0.0;
         self.water_wheel_timer = 0.0;
         self.flowing_dance_timer = 0.0;
         self.pending_tides.clear();
         self.whirlpool_timer = 0.0;
         self.constant_flux_timer = 0.0;
+        self.constant_flux_target_id = None;
+        self.move_dir = Vec2::new(0.0, -1.0);
         self.hinokami_timer = 0.0;
         self.cinematic_timer = 0.0;
         self.cam_zoom = 1.0;
         self.cam_focus = self.player_pos;
         self.cinematic_grade = 0.0;
+        self.exec_state = ExecutionState::default();
+        self.parry_flashes.clear();
         self.struggle = StruggleState::default();
         self.stealth_thread = StealthThread::default();
         self.camp_anchor = self.player_pos;
@@ -1325,6 +1930,7 @@ impl GameEngine {
         self.anti_camp_waves = 0;
         self.teoni_spawned = false;
         self.teoni_defeated = false;
+        self.died_during_boss = false;
         self.boss_banner = 0.0;
         self.game_minutes = 0.0;
         self.spawn_timer = 6.0;
@@ -1358,39 +1964,64 @@ impl GameEngine {
         }
         self.snap_camera();
 
-        // Populate Mount Fujikasane Forest with 3 encounter personalities (Ambusher, Watcher, Unaware Patrol)
+        // Populate expanded 192x192 Mount Fujikasane Forest with 3 encounter personalities (Ambusher, Watcher, Unaware Patrol)
+        // All initial demons kept > 165px from Central Torii Spawn (96, 100) so entry is calm and clean!
         let world_patrols: &[(u8, u8, (f32, f32), (f32, f32))] = &[
-            // Near Central Torii & North Trail
-            (DEMON_NORMAL, PERS_PATROL, (56.0, 56.0), (49.0, 50.0)),
-            (DEMON_NORMAL, PERS_WATCHER, (74.0, 62.0), (80.0, 62.0)),
-            (DEMON_SWIFT, PERS_AMBUSHER, (64.0, 48.0), (64.0, 38.0)),
-            // Near Woodcutter's Hut (West)
-            (DEMON_NORMAL, PERS_PATROL, (49.0, 72.0), (42.0, 75.0)),
-            (DEMON_SWIFT, PERS_PATROL, (34.0, 62.0), (34.0, 52.0)),
-            (DEMON_BRUTE, PERS_WATCHER, (32.0, 75.0), (38.0, 82.0)),
-            // Near Frozen Lake Shore (NW)
-            (DEMON_NORMAL, PERS_PATROL, (54.0, 40.0), (56.0, 30.0)),
-            (DEMON_SWIFT, PERS_AMBUSHER, (44.0, 48.0), (34.0, 46.0)),
-            (DEMON_BRUTE, PERS_PATROL, (44.0, 23.0), (54.0, 24.0)),
-            // Near Ruined Mountain Shrine (East)
-            (DEMON_NORMAL, PERS_WATCHER, (82.0, 65.0), (96.0, 65.0)),
-            (DEMON_BRUTE, PERS_PATROL, (90.0, 72.0), (84.0, 78.0)),
-            (DEMON_SWIFT, PERS_AMBUSHER, (96.0, 52.0), (88.0, 46.0)),
-            // Near Wisteria Guardhouse (SE)
-            (DEMON_NORMAL, PERS_PATROL, (72.0, 86.0), (72.0, 96.0)),
-            (DEMON_SWIFT, PERS_PATROL, (88.0, 92.0), (94.0, 84.0)),
-            // Southern Valley & Northern Ridge
-            (DEMON_NORMAL, PERS_PATROL, (60.0, 92.0), (54.0, 102.0)),
-            (DEMON_BRUTE, PERS_WATCHER, (64.0, 25.0), (74.0, 25.0)),
+            // North & NW Winding Trail toward Frozen Lake
+            (DEMON_NORMAL, PERS_PATROL, (84.0, 82.0), (76.0, 74.0)),
+            (DEMON_NORMAL, PERS_WATCHER, (112.0, 94.0), (120.0, 94.0)),
+            (DEMON_SWIFT, PERS_AMBUSHER, (96.0, 72.0), (96.0, 56.0)),
+            // West Bridge & Woodcutter's Cabin
+            (DEMON_NORMAL, PERS_PATROL, (62.0, 102.0), (54.0, 108.0)),
+            (DEMON_SWIFT, PERS_PATROL, (48.0, 94.0), (48.0, 82.0)),
+            (DEMON_BRUTE, PERS_WATCHER, (40.0, 112.0), (48.0, 118.0)),
+            // Frozen Lake Shore (NW)
+            (DEMON_NORMAL, PERS_PATROL, (64.0, 58.0), (66.0, 46.0)),
+            (DEMON_SWIFT, PERS_AMBUSHER, (52.0, 68.0), (42.0, 64.0)),
+            (DEMON_BRUTE, PERS_PATROL, (52.0, 38.0), (64.0, 40.0)),
+            // East Trail & Ruined Mountain Shrine
+            (DEMON_NORMAL, PERS_WATCHER, (128.0, 90.0), (144.0, 90.0)),
+            (DEMON_BRUTE, PERS_PATROL, (142.0, 98.0), (136.0, 108.0)),
+            (DEMON_SWIFT, PERS_AMBUSHER, (148.0, 72.0), (142.0, 62.0)),
+            // South River Crossings & Wisteria Guardhouse (SE)
+            (DEMON_NORMAL, PERS_PATROL, (114.0, 134.0), (124.0, 144.0)),
+            (DEMON_SWIFT, PERS_PATROL, (138.0, 148.0), (146.0, 138.0)),
+            // SW Weathered Tea Shed & Southern Trail
+            (DEMON_NORMAL, PERS_PATROL, (64.0, 148.0), (54.0, 158.0)),
+            (DEMON_BRUTE, PERS_WATCHER, (84.0, 146.0), (96.0, 152.0)),
+            // Northern Ridge & NE Mossy Watchtower Cottage
+            (DEMON_BRUTE, PERS_WATCHER, (96.0, 38.0), (108.0, 38.0)),
+            (DEMON_SWIFT, PERS_AMBUSHER, (134.0, 42.0), (146.0, 50.0)),
         ];
 
         for &(kind, pers, (ax, ay), (bx, by)) in world_patrols {
-            let p1 = Vec2::new(ax * TILE_SIZE, ay * TILE_SIZE);
+            // Find nearest safe walkable tile around the patrol anchor so every demon spawns cleanly on winding trails!
+            let mut p1 = Vec2::new(ax * TILE_SIZE, ay * TILE_SIZE);
+            if self.hits_wall(p1.x, p1.y) {
+                'search: for rad in 1..=6i32 {
+                    for oy in -rad..=rad {
+                        for ox in -rad..=rad {
+                            let cand = Vec2::new((ax + ox as f32) * TILE_SIZE, (ay + oy as f32) * TILE_SIZE);
+                            if !self.hits_wall(cand.x, cand.y) {
+                                p1 = cand;
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+            }
             let p2 = Vec2::new(bx * TILE_SIZE, by * TILE_SIZE);
             if !self.hits_wall(p1.x, p1.y) {
                 self.spawn_demon_at(kind, pers, p1, p2);
             }
         }
+    }
+
+    /// Boss Death Checkpoint (Section 2.4): restart at 04:00 (1 in-game hour before Teoni appears!)
+    pub fn restart_before_boss(&mut self) {
+        self.start_world(true);
+        self.game_minutes = BOSS_CHECKPOINT_MIN;
+        self.died_during_boss = false;
     }
 
     pub fn start_stage(&mut self, _stage_id: u32, keep_saved_pos: bool) {
@@ -1411,7 +2042,7 @@ impl GameEngine {
     }
 
     pub fn set_game_minutes(&mut self, minutes: f32) {
-        self.game_minutes = minutes.clamp(0.0, SUNRISE_TARGET_MIN);
+        self.game_minutes = minutes.clamp(0.0, MORNING_COMPLETE_MIN);
     }
 
     pub fn set_ult(&mut self, val: f32) {
@@ -1420,6 +2051,10 @@ impl GameEngine {
 
     pub fn get_hinokami_duration(&self) -> f32 {
         self.hinokami_duration()
+    }
+
+    pub fn get_constant_flux_duration(&self) -> f32 {
+        self.constant_flux_duration()
     }
 
     pub fn set_player_position(&mut self, x: f32, y: f32) {
@@ -1461,6 +2096,10 @@ impl GameEngine {
         self.heavy_held = held;
         if just_pressed {
             self.heavy_just_pressed = true;
+            // Dual input: RMB also drives Neck-Cutting Struggle clash!
+            if self.struggle.active && !self.paused && self.stage_status == 0 {
+                self.handle_struggle_click();
+            }
         }
     }
 
@@ -1504,9 +2143,9 @@ impl GameEngine {
         self.pending_sfx.push("herb_heal".to_string());
         self.push_text(
             h_pos.add(Vec2::new(0.0, -16.0)),
-            &format!("+{} HP HERB", heal as i32),
+            &format!("+{}", heal as i32),
             "#5ce09e",
-            true,
+            false,
         );
         self.rings.push(RingVfx {
             pos: self.player_pos,
@@ -1567,20 +2206,34 @@ impl GameEngine {
     }
 
     pub fn trigger_dash(&mut self) {
-        if self.paused || self.stage_status != 0 || self.struggle.active || self.player_stun_timer > 0.0 {
+        if self.paused
+            || self.stage_status != 0
+            || self.struggle.active
+            || self.exec_state.stage != EXEC_NONE
+            || self.player_stun_timer > 0.0
+        {
             return;
         }
         // Neutral-state rule: cannot dash mid-attack or mid-dash
-        if self.attack_timer > 0.0 || self.dash_timer > 0.0 || self.water_wheel_timer > 0.0 {
+        if self.attack_timer > 0.0
+            || self.pending_attack.is_some()
+            || self.dash_timer > 0.0
+            || self.water_wheel_timer > 0.0
+        {
             return;
         }
-        let sp_cost = 16.0;
+        let sp_cost = 18.0;
         if self.cd_dash > 0.0 || self.sp < sp_cost {
             return;
         }
         self.sp -= sp_cost;
+        self.posture_regen_delay = 5.0; // Section 2.2: dashing resets 5-second posture recovery delay!
         self.guard_held = false;
         self.parry_window_timer = 0.0;
+
+        // Track consecutive player dashes for Anti-Dash-Spam Enemy Pursuit (Section 2.3)
+        self.player_dash_spam_count = self.player_dash_spam_count.saturating_add(1);
+        self.player_dash_spam_timer = 2.4;
 
         let input = self.read_input_vec();
         self.dash_dir = if input.norm() > 0.0 {
@@ -1591,28 +2244,20 @@ impl GameEngine {
         if self.dash_dir.norm() < 1e-4 {
             self.dash_dir = Vec2::new(1.0, 0.0);
         }
-        self.dash_timer = 0.18;
-        self.dash_attack_window = 0.36; // Enables Dash-Light (1.5x) & Dash-Heavy (3.0x)
+        self.dash_timer = 0.20;
+        self.dash_attack_window = 0.36; // Enables Dash-Light (1.5x) & Dash-Heavy (3.0x) without stopping dash momentum!
         self.cd_dash = (0.62 * self.cdr_mult()).max(0.32);
         self.iframe_timer = self
             .iframe_timer
             .max(0.24 + self.stats.agility as f32 * 0.015);
         self.pending_sfx.push("dodge".to_string());
 
-        let near_danger = self
-            .demons
-            .iter()
-            .any(|d| !d.asleep && d.pos.sub(self.player_pos).norm() <= 44.0);
-        if near_danger {
-            self.add_ult(6.5);
-            self.push_text(
-                self.player_pos.add(Vec2::new(0.0, -18.0)),
-                "EVADE +ULT",
-                "#73daca",
-                false,
-            );
-        }
-
+        // Tanjiro haori palette dash particles (NO hardcoded blue, NO evade ULT gain!)
+        let trail_col = if self.hinokami_timer > 0.0 {
+            [255, 132, 42, 225]
+        } else {
+            [46, 158, 114, 215]
+        };
         for _ in 0..8 {
             let jitter = Vec2::new(self.rng.range(-45.0, 45.0), self.rng.range(-45.0, 45.0));
             let v = self.dash_dir.scale(-70.0).add(jitter);
@@ -1620,8 +2265,8 @@ impl GameEngine {
                 pos: self.player_pos,
                 vel: v,
                 size: 2.0,
-                color: [120, 220, 255, 220],
-                emissive: true,
+                color: trail_col,
+                emissive: self.hinokami_timer > 0.0,
                 life: 0.25,
                 max_life: 0.25,
             });
@@ -1629,7 +2274,12 @@ impl GameEngine {
     }
 
     pub fn trigger_skill_slot(&mut self, slot: u8) {
-        if self.paused || self.stage_status != 0 || self.struggle.active || self.player_stun_timer > 0.0 {
+        if self.paused
+            || self.stage_status != 0
+            || self.struggle.active
+            || self.exec_state.stage != EXEC_NONE
+            || self.player_stun_timer > 0.0
+        {
             return;
         }
         let skill_id = match slot {
@@ -1643,10 +2293,14 @@ impl GameEngine {
         };
 
         if slot == 2 {
-            if !is_ultimate_skill(id) || self.ult < 100.0 {
+            if !is_ultimate_skill(id) || self.ult < 100.0 || self.cd_r > 0.0 {
                 return;
             }
             self.ult = 0.0;
+            self.cd_r = ULT_COOLDOWN_SEC;
+            self.cd_r_max = ULT_COOLDOWN_SEC;
+            self.posture_regen_delay = 5.0;
+            self.attack_swing_anim = 0.28;
             self.execute_skill(id);
         } else {
             let cd = if slot == 0 { self.cd_q } else { self.cd_e };
@@ -1663,6 +2317,8 @@ impl GameEngine {
                 self.cd_e = full_cd;
                 self.cd_e_max = full_cd;
             }
+            self.posture_regen_delay = 5.0;
+            self.attack_swing_anim = 0.25;
             self.execute_skill(id);
         }
     }
@@ -1721,20 +2377,12 @@ impl GameEngine {
         true
     }
 
-    /// Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5) or Breath Endurance mastery (ID 9, Lv. 0 -> Lv. 5)
+    /// Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5).
+    /// Global passive Ultimate Duration node (ID 9) removed per Section 4.4 — upgrading Skill 7 or Skill 8
+    /// directly increases ONLY that specific Ultimate's duration and power!
     pub fn upgrade_skill(&mut self, skill_id: u8) -> bool {
         if self.skill_points == 0 {
             return false;
-        }
-        if skill_id == 9 {
-            let cur = self.breath_endurance_level();
-            if cur >= 5 {
-                return false;
-            }
-            self.skill_points -= 1;
-            self.skills.levels.insert(9, cur + 1);
-            self.pending_sfx.push("ui_upgrade".to_string());
-            return true;
         }
         if !(1..=8).contains(&skill_id) || !self.skills.unlocked.contains(&skill_id) {
             return false;
@@ -1806,22 +2454,40 @@ impl GameEngine {
         self.screen_shake = (self.screen_shake - real_dt * 18.0).max(0.0);
         self.wall_contact_timer = (self.wall_contact_timer - real_dt).max(0.0);
 
-        // Smooth camera zoom & cinematic color grading
-        let target_zoom = if self.cinematic_timer > 0.0 || self.struggle.active {
-            1.22
-        } else {
-            1.0
-        };
-        let target_grade = if self.cinematic_timer > 0.0 || self.struggle.active {
-            1.0
+        // Smooth camera zoom & cinematic color grading (Execution, Struggle, AND Dynamic Stealth Thread Proximity!)
+        let stealth_prox = if self.stealth_thread.active {
+            self.stealth_thread.proximity
         } else {
             0.0
         };
-        let zoom_rate = (7.5 * real_dt).min(1.0);
+        let in_exec = self.exec_state.stage != EXEC_NONE;
+        let target_zoom = if in_exec {
+            if self.exec_state.stage == EXEC_SLEB { 1.26 } else { 1.22 }
+        } else if self.cinematic_timer > 0.0 || self.struggle.active {
+            1.22
+        } else if stealth_prox > 0.01 {
+            1.0 + 0.14 * stealth_prox
+        } else {
+            1.0
+        };
+        let target_grade = if in_exec || self.cinematic_timer > 0.0 || self.struggle.active {
+            1.0
+        } else if stealth_prox > 0.01 {
+            0.55 * stealth_prox
+        } else {
+            0.0
+        };
+        let zoom_rate = (8.5 * real_dt).min(1.0);
         self.cam_zoom += (target_zoom - self.cam_zoom) * zoom_rate;
         self.cinematic_grade += (target_grade - self.cinematic_grade) * zoom_rate;
 
-        // Micro hit-stop (50ms on Perfect Parry / Execution impact)
+        // Tick dynamic yellow Parry Flash WebGL2 lights (even during hit-stop/cinematics!)
+        self.parry_flashes.retain_mut(|f| {
+            f.timer -= real_dt;
+            f.timer > 0.0
+        });
+
+        // Micro hit-stop (50ms on Perfect Parry)
         // Preserve buffered player click/parry inputs across hit-stop so follow-up executions feel ultra-responsive!
         if self.hit_stop_timer > 0.0 {
             self.hit_stop_timer = (self.hit_stop_timer - real_dt).max(0.0);
@@ -1831,6 +2497,18 @@ impl GameEngine {
 
         if self.stage_status != 0 {
             self.update_vfx(real_dt);
+            self.attack_just_pressed = false;
+            self.heavy_just_pressed = false;
+            self.guard_just_pressed = false;
+            return;
+        }
+
+        // Active Multi-Stage Cinematic Execution (`EXEC_LEAD_IN` -> `EXEC_DASH` -> `EXEC_SLEB` -> `EXEC_SREKK`)
+        if self.exec_state.stage != EXEC_NONE {
+            self.update_execution_choreography(real_dt);
+            let vfx_scale = if self.exec_state.stage == EXEC_SLEB { 0.08 } else { 0.5 };
+            self.update_vfx(real_dt * vfx_scale);
+            self.update_camera(real_dt);
             self.attack_just_pressed = false;
             self.heavy_just_pressed = false;
             self.guard_just_pressed = false;
@@ -1848,20 +2526,22 @@ impl GameEngine {
             return;
         }
 
-        // Clean Decapitation Slow-Motion (0.25x time scale!)
+        // Time dilation: Post-execution slow-mo OR dynamic Stealth Red Thread proximity slow-down!
         let dt = if self.cinematic_timer > 0.0 {
             self.cinematic_timer = (self.cinematic_timer - real_dt).max(0.0);
             real_dt * 0.25
+        } else if stealth_prox > 0.01 {
+            real_dt * (1.0 - 0.35 * stealth_prox)
         } else {
             real_dt
         };
 
         // Dynamic Clock: 1 real sec = 1 in-game minute
-        // Holds at 05:59 while Teoni Boss Battle is underway (Section 3.4 & 6.1)
+        // Holds at 05:59 while Teoni is alive; resumes through 06:00 -> 07:00 atmospheric sunrise once Teoni falls!
         let clock_cap = if self.teoni_spawned && !self.teoni_defeated {
             BOSS_HOLD_MIN
         } else {
-            SUNRISE_TARGET_MIN
+            MORNING_COMPLETE_MIN
         };
         self.game_minutes = (self.game_minutes + dt).min(clock_cap);
 
@@ -1869,8 +2549,8 @@ impl GameEngine {
         if self.game_minutes >= TEONI_TRIGGER_MIN && !self.teoni_spawned {
             self.spawn_teoni_boss();
         }
-        // Sunrise 06:00 Dawn Victory once Teoni is defeated!
-        if self.teoni_defeated && self.game_minutes >= SUNRISE_TARGET_MIN {
+        // Morning Complete (07:00) Dawn Victory after 1 full minute of sunrise (06:00 - 07:00)!
+        if self.teoni_defeated && self.game_minutes >= MORNING_COMPLETE_MIN {
             self.stage_status = 1;
             self.highest_stage = self.highest_stage.max(2);
             self.hit_flash = 0.45;
@@ -1878,7 +2558,7 @@ impl GameEngine {
             return;
         }
 
-        // Lock-On target validation & Aim Vector update (Section 5.5)
+        // Lock-On target validation & Aim Vector update
         self.update_lock_on_and_aim();
 
         // Player timers & resources
@@ -1886,15 +2566,24 @@ impl GameEngine {
         self.hurt_flash = (self.hurt_flash - dt).max(0.0);
         self.cd_dash = (self.cd_dash - dt).max(0.0);
         self.dash_attack_window = (self.dash_attack_window - dt).max(0.0);
+        if self.player_dash_spam_timer > 0.0 {
+            self.player_dash_spam_timer = (self.player_dash_spam_timer - dt).max(0.0);
+            if self.player_dash_spam_timer <= 0.0 {
+                self.player_dash_spam_count = 0;
+            }
+        }
         self.cd_q = (self.cd_q - dt).max(0.0);
         self.cd_e = (self.cd_e - dt).max(0.0);
+        self.cd_r = (self.cd_r - dt).max(0.0);
         self.attack_timer = (self.attack_timer - dt).max(0.0);
+        self.attack_swing_anim = (self.attack_swing_anim - dt).max(0.0);
         self.combo_reset_timer = (self.combo_reset_timer - dt).max(0.0);
         self.rhythm_window_timer = (self.rhythm_window_timer - dt).max(0.0);
         self.parry_window_timer = (self.parry_window_timer - dt).max(0.0);
         self.parry_cooldown = (self.parry_cooldown - dt).max(0.0);
         if self.player_stun_timer > 0.0 {
             self.player_stun_timer = (self.player_stun_timer - dt).max(0.0);
+            self.posture_regen_delay = 5.0;
             if self.player_stun_timer <= 0.0 && self.posture <= 0.1 {
                 self.posture = 5.0; // Restore half posture when recovering from 3.0s stun
             }
@@ -1904,21 +2593,28 @@ impl GameEngine {
             self.heavy_combo_step = 0;
         }
 
-        let sp_regen = 16.0 + self.stats.concentration as f32 * 2.8;
+        // Deliberate, slower SP regeneration (Section 2.2)
+        let sp_regen = 5.5 + self.stats.concentration as f32 * 1.1;
         self.sp = (self.sp + sp_regen * dt).min(self.max_sp());
 
-        // Strict Passive Posture Recovery Rule (Section 5.2):
-        // Recovers ONLY when standing still or walking; CANCELLED during attacking, dashing, blocking, stunned, or hit!
-        let can_recover_posture = self.attack_timer <= 0.0
-            && self.dash_timer <= 0.0
-            && self.water_wheel_timer <= 0.0
-            && !self.guard_held
-            && self.parry_window_timer <= 0.0
-            && self.player_stun_timer <= 0.0
-            && self.hurt_flash <= 0.0
-            && !self.struggle.active;
-        if can_recover_posture {
-            self.posture = (self.posture + 1.5 * dt).min(10.0);
+        // Strict Passive Posture Recovery with 5.0-second Delay (Section 2.2):
+        // Attacking, dashing, blocking, stunned, or hit resets delay to 5.0s; standing/walking ticks delay down!
+        let posture_cancelling_action = self.attack_timer > 0.0
+            || self.pending_attack.is_some()
+            || self.dash_timer > 0.0
+            || self.water_wheel_timer > 0.0
+            || self.guard_held
+            || self.parry_window_timer > 0.0
+            || self.player_stun_timer > 0.0
+            || self.hurt_flash > 0.0
+            || self.struggle.active;
+        if posture_cancelling_action {
+            self.posture_regen_delay = 5.0;
+        } else {
+            self.posture_regen_delay = (self.posture_regen_delay - dt).max(0.0);
+            if self.posture_regen_delay <= 0.0 {
+                self.posture = (self.posture + 0.65 * dt).min(10.0);
+            }
         }
 
         // 1. Movement & Wall Slide + Frozen Lake Momentum
@@ -1937,21 +2633,22 @@ impl GameEngine {
             }
         }
 
-        // 4. Stealth Red Thread Corridor Tracking (Section 5.6 — regular unaware demons only)
-        self.update_stealth_thread();
+        // 4. Stealth Red-to-Gold Thread Corridor Tracking (Section 2.5)
+        self.update_stealth_thread(dt);
 
-        // 5. Player Combat Kit (Light/Heavy/Dash-Light/Dash-Heavy + Stealth & Posture Executions)
+        // 5. Player Combat Kit (Startup Frames, Light/Heavy/Dash Attacks + Stealth & Posture Executions)
+        self.update_pending_player_attack(dt);
         self.update_manual_combat();
         self.update_active_skills(dt);
         self.update_projectiles(dt);
 
-        // 6. Teoni Hazard Zones (Subterranean Arm Grab & Crushing Slam)
+        // 6. Teoni Hazard Zones (Subterranean Arm Grab, Crushing Slam & Phase 2 Eruption Barrage)
         self.update_hazards(dt);
 
-        // 7. Ambient Forest Spawner (1-demon early cap / 2-demon late cap) & 40s Anti-Camping
+        // 7. Ambient Forest Spawner (disabled >= 06:00) & 30s Silent Non-Interaction Escalation
         self.update_spawner_and_anti_camp(dt);
 
-        // 8. Demon AI (Active Logic Buffer + Night-Only Telegraph Glint + Teoni 4 Unique Moves)
+        // 8. Aggressive Demon AI + Night-Only Pinpoint Glints + Teoni 2-Phase + Post-06:00 Sunlight Burn
         self.update_demons(dt);
 
         // 9. EXP Orbs, VFX & Camera
@@ -1987,16 +2684,18 @@ impl GameEngine {
         let total_mins = self.game_minutes.floor() as u32;
         let clock_hour = ((total_mins / 60) % 24) as u8;
         let clock_min = (total_mins % 60) as u8;
+        // Sunrise begins strictly at 06:00 (360.0) and spans 06:00 -> 07:00 (420.0)!
         let dawn_progress =
-            ((self.game_minutes - DAWN_START_MIN) / (SUNRISE_TARGET_MIN - DAWN_START_MIN))
+            ((self.game_minutes - SUNRISE_START_MIN) / (MORNING_COMPLETE_MIN - SUNRISE_START_MIN))
                 .clamp(0.0, 1.0);
 
+        // Clean concise Objective text (Section 4.2): "Survive until dawn" -> "Defeat Teoni" during Boss fight
         let objective = if self.teoni_defeated {
-            "Survive Until Sunrise (06:00)".to_string()
+            "Survive until dawn".to_string()
         } else if self.game_minutes >= TEONI_TRIGGER_MIN || self.teoni_spawned {
-            "Defeat Teoni, the Hand Demon".to_string()
+            "Defeat Teoni".to_string()
         } else {
-            "Survive Until Dawn (00:00 - 06:00)".to_string()
+            "Survive until dawn".to_string()
         };
 
         // Visual Frustum Bounds (Viewport + 2-tile safety margin = 32px)
@@ -2005,7 +2704,17 @@ impl GameEngine {
         let vis_min_y = self.cam_pos.y - 32.0;
         let vis_max_y = self.cam_pos.y + VIEW_H + 32.0;
 
-        let is_night = self.game_minutes < TEONI_TRIGGER_MIN; // Strictly 00:00 - 04:59!
+        // Night-Only Telegraph Glints: active strictly < 06:00 (Section 2.3)!
+        let is_night = self.game_minutes < SUNRISE_START_MIN;
+        let p_power = (self.player_atk() + self.player_def() + self.player_agi()).max(20.0);
+        let (player_vib_x, player_vib_y) = if self.exec_state.stage == EXEC_SLEB {
+            (
+                (self.elapsed * 135.0).sin() * 1.4,
+                (self.elapsed * 165.0).cos() * 1.2,
+            )
+        } else {
+            (0.0, 0.0)
+        };
         let olf_radius = 220.0 + self.stats.olfactory as f32 * 40.0;
         let mut scents = Vec::new();
         let mut nearest_dist = f32::MAX;
@@ -2020,6 +2729,23 @@ impl GameEngine {
         let mut demon_list = Vec::new();
         let mut minimap_enemies = Vec::new();
         let mut lights = Vec::with_capacity(20);
+
+        // Brief bright yellow WebGL2 dynamic point-light flashes on Player OR Enemy Parry (casting instant shadows!)
+        for pf in &self.parry_flashes {
+            if lights.len() >= 18 {
+                break;
+            }
+            let frac = (pf.timer / pf.max_timer.max(0.01)).clamp(0.0, 1.0);
+            lights.push(LightEmit {
+                x: pf.pos.x,
+                y: pf.pos.y - 6.0,
+                radius: 175.0 * (0.75 + 0.35 * frac),
+                r: 1.0,
+                g: 0.88,
+                b: 0.30,
+                intensity: 2.35 * frac,
+            });
+        }
 
         // NO default player light aura! Strictly gated behind has_light_item or Hinokami Kagura!
         if self.hinokami_timer > 0.0 {
@@ -2107,7 +2833,12 @@ impl GameEngine {
             if d.kind == DEMON_TEONI {
                 boss_info = Some(BossRenderInfo {
                     id: d.id,
-                    name: "TEONI — THE HAND DEMON".to_string(),
+                    name: if d.teoni_phase >= 2 {
+                        "TEONI — ENRAGED HAND DEMON (PHASE II)".to_string()
+                    } else {
+                        "TEONI — THE HAND DEMON".to_string()
+                    },
+                    phase: d.teoni_phase,
                     hp: d.hp,
                     max_hp: d.max_hp,
                     posture: d.posture,
@@ -2162,8 +2893,32 @@ impl GameEngine {
                 });
             }
 
-            // Night-Only Telegraph Glint (Section 5.2): ONLY < 05:00 when <= 0.30s before strike impact!
-            let telegraph_glint = is_night && d.ai_state == AI_WINDUP && d.state_timer <= 0.30;
+            // Night-Only Pinpoint Eye Glint (Section 2.3):
+            // Normal attack (1.0x): RED glint 0.20s before impact (0.10s duration => 0.10..=0.20)
+            // Heavy attack (1.5x): ORANGE glint 0.40s before impact (0.10s duration => 0.30..=0.40)
+            let telegraph_glint = if is_night && d.ai_state == AI_WINDUP && !d.sun_burning {
+                if d.attack_is_heavy {
+                    if d.state_timer <= 0.40 && d.state_timer >= 0.30 { 2 } else { 0 }
+                } else if d.state_timer <= 0.20 && d.state_timer >= 0.10 {
+                    1
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+
+            // Animated Purple Power-Gap Threat Aura (Section 2.3): scales smoothly with demon vs player stat gap!
+            let d_power = d.atk + d.def + d.agi;
+            let threat_aura = ((d_power - p_power) / (p_power * 0.65)).clamp(0.0, 1.0);
+            let (vib_x, vib_y) = if self.exec_state.stage == EXEC_SLEB && self.exec_state.demon_id == d.id {
+                (
+                    (self.elapsed * 155.0).cos() * 1.6,
+                    (self.elapsed * 185.0).sin() * 1.4,
+                )
+            } else {
+                (0.0, 0.0)
+            };
 
             if d.pos.x >= vis_min_x
                 && d.pos.x <= vis_max_x
@@ -2189,13 +2944,17 @@ impl GameEngine {
                     stun_timer: d.stun_timer,
                     dashing: d.dash_timer > 0.0,
                     telegraph_glint,
+                    threat_aura,
+                    sun_burning: d.sun_burning,
+                    vib_x,
+                    vib_y,
                     teoni_attack: d.teoni_attack,
                     spotted_player: d.spotted_player,
                     seeing_player: d.seeing_player,
                     alert_timer: d.alert_timer,
                     opening_thread_timer: d.opening_thread_timer,
                     hurt_flash: d.hurt_flash,
-                    burning: d.burn_timer > 0.0,
+                    burning: d.burn_timer > 0.0 || d.sun_burning,
                     slowed: d.slow_timer > 0.0,
                     anim_time: d.anim_time,
                 });
@@ -2267,19 +3026,28 @@ impl GameEngine {
             boss_banner: self.boss_banner,
             player_x: self.player_pos.x,
             player_y: self.player_pos.y,
+            player_vib_x,
+            player_vib_y,
             player_facing: self.player_facing,
             player_moving: self.player_vel.norm() > 5.0,
             player_anim: self.player_anim,
+            attack_active: self.pending_attack.is_some()
+                || self.attack_swing_anim > 0.0
+                || self.exec_state.stage != EXEC_NONE
+                || self.constant_flux_timer > 0.0,
             aim_x: self.aim_dir.x,
             aim_y: self.aim_dir.y,
+            move_dir_x: self.move_dir.x,
+            move_dir_y: self.move_dir.y,
             hp: self.hp,
             max_hp: self.max_hp(),
             sp: self.sp,
             max_sp: self.max_sp(),
             posture: self.posture,
             max_posture: 10.0,
+            posture_regen_delay: self.posture_regen_delay,
             player_stun_timer: self.player_stun_timer,
-            guarding: self.guard_held && self.player_stun_timer <= 0.0 && self.attack_timer <= 0.0,
+            guarding: self.guard_held && self.player_stun_timer <= 0.0 && self.attack_timer <= 0.0 && self.pending_attack.is_none(),
             parry_active: self.parry_window_timer > 0.0,
             ult: self.ult,
             has_light_item: self.has_light_item,
@@ -2297,10 +3065,14 @@ impl GameEngine {
             flowing_dance_timer: self.flowing_dance_timer,
             whirlpool_timer: self.whirlpool_timer,
             constant_flux_timer: self.constant_flux_timer,
+            constant_flux_max_duration: self.constant_flux_duration(),
             constant_flux_angle: self.constant_flux_angle,
+            constant_flux_target_id: self.constant_flux_target_id,
             hinokami_timer: self.hinokami_timer,
             hinokami_max_duration: self.hinokami_duration(),
             is_spotted: self.spotted,
+            exec_stage: self.exec_state.stage,
+            died_during_boss: self.died_during_boss,
             struggle: self.struggle.clone(),
             stealth_thread: self.stealth_thread.clone(),
             boss: boss_info,
@@ -2319,6 +3091,8 @@ impl GameEngine {
             cd_q_max: self.cd_q_max,
             cd_e: self.cd_e,
             cd_e_max: self.cd_e_max,
+            cd_r: self.cd_r,
+            cd_r_max: self.cd_r_max,
             cd_dash: self.cd_dash,
             cd_dash_max: (0.62 * self.cdr_mult()).max(0.32),
             building_alphas: self.buildings.iter().map(|b| b.roof_alpha).collect(),
@@ -2422,10 +3196,6 @@ impl GameEngine {
         }
     }
 
-    fn breath_endurance_level(&self) -> u8 {
-        (*self.skills.levels.get(&9).unwrap_or(&0)).min(5)
-    }
-
     fn skill_level_dmg_mult(&self, skill_id: u8) -> f32 {
         let lv = self.skill_level(skill_id).max(1);
         1.0 + (lv - 1) as f32 * 0.16
@@ -2442,18 +3212,15 @@ impl GameEngine {
         (skill_base_cd(skill_id) * lv_cdr * self.cdr_mult()).max(1.2)
     }
 
+    // Per-Ultimate duration upgrades ONLY (Section 4.4 — global Breath Endurance passive removed!)
     fn hinokami_duration(&self) -> f32 {
         let lv = self.skill_level(8).max(1);
-        8.0 + (lv - 1) as f32 * 1.2
-            + self.stats.concentration as f32 * 0.75
-            + self.breath_endurance_level() as f32 * 1.8
+        8.0 + (lv - 1) as f32 * 2.0
     }
 
     fn constant_flux_duration(&self) -> f32 {
         let lv = self.skill_level(7).max(1);
-        7.2 + (lv - 1) as f32 * 1.0
-            + self.stats.concentration as f32 * 0.55
-            + self.breath_endurance_level() as f32 * 1.4
+        5.0 + (lv - 1) as f32 * 1.4
     }
 
     fn skill_effective_atk(&self, skill_id: u8) -> f32 {
@@ -2475,6 +3242,10 @@ impl GameEngine {
 
     fn move_speed(&self) -> f32 {
         let base = 98.0 + self.stats.agility as f32 * 6.5;
+        // Forced tense walking pace while tracking Stealth Red Thread (Section 2.5)!
+        if self.stealth_thread.active {
+            return base * 0.46;
+        }
         let flow_mult = if self.flowing_dance_timer > 0.0 { 1.32 } else { 1.0 };
         let guard_mult = if self.guard_held { 0.52 } else { 1.0 };
         base * flow_mult * guard_mult
@@ -2492,6 +3263,7 @@ impl GameEngine {
         (1.0 / (1.0 + self.stats.concentration as f32 * 0.055)).max(0.65)
     }
 
+    #[allow(dead_code)]
     fn attack_speed_mult(&self) -> f32 {
         1.0 + self.stats.agility as f32 * 0.075
     }
@@ -2505,16 +3277,35 @@ impl GameEngine {
     }
 
     fn add_ult(&mut self, amount: f32) {
-        let mult = 1.0 + self.stats.willpower as f32 * 0.12 + self.breath_endurance_level() as f32 * 0.08;
+        let mult = 1.0 + self.stats.willpower as f32 * 0.12;
         self.ult = (self.ult + amount * mult).min(100.0);
     }
 
     fn is_player_neutral(&self) -> bool {
         self.attack_timer <= 0.0
+            && self.pending_attack.is_none()
             && self.dash_timer <= 0.0
             && self.water_wheel_timer <= 0.0
             && self.player_stun_timer <= 0.0
             && !self.struggle.active
+            && self.exec_state.stage == EXEC_NONE
+    }
+
+    fn demon_palette_color(kind: u8) -> [u8; 3] {
+        match kind {
+            DEMON_SWIFT => [178, 52, 82],
+            DEMON_BRUTE => [136, 92, 62],
+            DEMON_TEONI => [92, 148, 108],
+            _ => [138, 72, 110],
+        }
+    }
+
+    fn tanjiro_palette_color(&self) -> [u8; 3] {
+        if self.hinokami_timer > 0.0 {
+            [255, 132, 42]
+        } else {
+            [46, 158, 114]
+        }
     }
 
     fn try_open_parry_window(&mut self) {
@@ -2669,7 +3460,18 @@ impl GameEngine {
         } else {
             self.read_input_vec()
         };
+        // Track strict WASD movement direction for the Minimap directional arrow (NEVER cursor aim!)
+        if input.norm() > 1e-4 {
+            self.move_dir = input.normalize();
+        }
         let tile = self.tile_at(self.player_pos.x, self.player_pos.y);
+
+        // During Constant Flux omni-directional dash-slash blitz, movement is governed by auto-lock dashes!
+        if self.constant_flux_timer > 0.0 && self.constant_flux_target_id.is_some() {
+            self.player_vel = Vec2::new(0.0, 0.0);
+            self.player_anim += dt * 14.0;
+            return;
+        }
 
         if self.water_wheel_timer > 0.0 {
             self.player_vel = self.water_wheel_dir.scale(310.0);
@@ -2677,12 +3479,13 @@ impl GameEngine {
             self.dash_timer = (self.dash_timer - dt).max(0.0);
             let dash_speed = 275.0 + self.stats.agility as f32 * 14.0;
             self.player_vel = self.dash_dir.scale(dash_speed);
-            if self.rng.next_f32() < 0.7 {
+            if self.rng.next_f32() < 0.72 {
+                let col = self.tanjiro_palette_color();
                 self.afterimages.push(AfterImage {
                     pos: self.player_pos,
                     facing: self.player_facing,
                     alpha: 0.65,
-                    is_fire: self.hinokami_timer > 0.0,
+                    color: col,
                 });
             }
         } else {
@@ -2841,20 +3644,23 @@ impl GameEngine {
         best
     }
 
-    fn update_stealth_thread(&mut self) {
-        if self.teoni_spawned && !self.teoni_defeated {
+    fn update_stealth_thread(&mut self, dt: f32) {
+        if (self.teoni_spawned && !self.teoni_defeated) || self.game_minutes >= SUNRISE_START_MIN {
             self.stealth_thread.active = false;
+            self.stealth_thread.proximity = 0.0;
+            self.stealth_thread.gold_timer = 0.0;
             return;
         }
         let corridor_width = 20.0 + self.stats.olfactory as f32 * 2.5;
-        let sense_range = 190.0 + self.stats.olfactory as f32 * 18.0;
+        let sense_range = 135.0 + self.stats.olfactory as f32 * 14.0;
 
-        // Validate currently active Stealth Red Thread
+        // Validate currently active Stealth Red-to-Gold Thread (Section 2.5)
         if self.stealth_thread.active {
             let target_id = self.stealth_thread.demon_id;
             let demon_idx = self.demons.iter().position(|d| d.id == target_id);
             let Some(idx) = demon_idx else {
                 self.stealth_thread.active = false;
+                self.stealth_thread.proximity = 0.0;
                 return;
             };
             let d_pos = self.demons[idx].pos;
@@ -2864,6 +3670,7 @@ impl GameEngine {
             let d_kind = self.demons[idx].kind;
             if d_asleep || d_spotted || d_kind == DEMON_TEONI {
                 self.stealth_thread.active = false;
+                self.stealth_thread.proximity = 0.0;
                 return;
             }
 
@@ -2877,27 +3684,89 @@ impl GameEngine {
             let dist_to_demon = d_pos.sub(self.player_pos).norm();
             let dist_off_path = self.dist_to_stealth_corridor();
             self.stealth_thread.corridor_width = corridor_width;
-            self.stealth_thread.in_kill_range = dist_to_demon <= 40.0;
+            self.stealth_thread.proximity = (1.0 - dist_off_path / corridor_width.max(1.0)).clamp(0.0, 1.0);
+            self.stealth_thread.in_kill_range = dist_to_demon <= 42.0;
+
+            // Update dissolving segment index (advancing dissolves behind with crimson particles; backtracking reforms!)
+            let mut closest_idx = 0usize;
+            let mut closest_pt_dist = f32::MAX;
+            for (pi, pt) in self.stealth_thread.points.iter().enumerate() {
+                let dd = Vec2::new(pt[0], pt[1]).sub(self.player_pos).norm();
+                if dd < closest_pt_dist {
+                    closest_pt_dist = dd;
+                    closest_idx = pi;
+                }
+            }
+            let prev_idx = self.stealth_thread.progress_idx;
+            if closest_idx > prev_idx {
+                let emit_end = closest_idx.min(self.stealth_thread.points.len());
+                for k in prev_idx..emit_end {
+                    let pt = self.stealth_thread.points[k];
+                    for _ in 0..4 {
+                        let a = self.rng.range(0.0, PI * 2.0);
+                        let spd = self.rng.range(12.0, 42.0);
+                        self.particles.push(Particle {
+                            pos: Vec2::new(pt[0], pt[1] - 4.0),
+                            vel: Vec2::new(a.cos() * spd, a.sin() * spd - 14.0),
+                            size: 1.8,
+                            color: [255, 52, 82, 240],
+                            emissive: true,
+                            life: 0.34,
+                            max_life: 0.34,
+                        });
+                    }
+                }
+            }
+            self.stealth_thread.progress_idx = closest_idx;
+
+            // Subtle camera focus pulled toward demon proportional to proximity
+            let blend_focus = 0.35 * self.stealth_thread.proximity;
+            self.cam_focus = self.player_pos.add(d_pos.sub(self.player_pos).scale(blend_focus));
+
+            // Golden Execution Window (1.0s limit): lingering close > 1.0s snaps demon alert & attacks!
+            if self.stealth_thread.in_kill_range {
+                self.stealth_thread.gold_timer += dt;
+                if self.stealth_thread.gold_timer > 1.0 {
+                    self.stealth_thread.active = false;
+                    self.stealth_thread.proximity = 0.0;
+                    self.stealth_thread.gold_timer = 0.0;
+                    let to_p = self.player_pos.sub(d_pos).normalize();
+                    self.demons[idx].spotted_player = true;
+                    self.demons[idx].alert_timer = 1.6;
+                    self.demons[idx].dir = to_p;
+                    self.demons[idx].lunge_dir = to_p;
+                    self.demons[idx].ai_state = AI_WINDUP;
+                    self.demons[idx].attack_is_heavy = false;
+                    self.demons[idx].state_timer = 0.20;
+                    self.demons[idx].windup_total = 0.20;
+                    self.demons[idx].attack_hit_applied = false;
+                    self.demons[idx].attack_posture_mult = 1.0;
+                    self.spotted_count += 1;
+                    self.pending_sfx.push("stealth_snap".to_string());
+                    self.pending_sfx.push("alert".to_string());
+                    return;
+                }
+            } else {
+                self.stealth_thread.gold_timer = 0.0;
+            }
 
             if dist_off_path > corridor_width {
                 if dist_to_demon > sense_range + 45.0 {
                     // Cleanly left stealth sense radius
                     self.stealth_thread.active = false;
+                    self.stealth_thread.proximity = 0.0;
+                    self.stealth_thread.gold_timer = 0.0;
                 } else {
-                    // Stepped outside corridor -> SNAP Red Thread & immediately ALERT demon!
+                    // Stepped outside corridor -> SNAP Red Thread & immediately ALERT demon (NO arcade callout text!)
                     self.stealth_thread.active = false;
+                    self.stealth_thread.proximity = 0.0;
+                    self.stealth_thread.gold_timer = 0.0;
                     self.demons[idx].spotted_player = true;
                     self.demons[idx].alert_timer = 1.6;
                     self.demons[idx].ai_state = AI_CHASE;
                     self.spotted_count += 1;
                     self.pending_sfx.push("stealth_snap".to_string());
                     self.pending_sfx.push("alert".to_string());
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -20.0)),
-                        "THREAD SNAPPED!",
-                        "#ff4b69",
-                        false,
-                    );
                     for _ in 0..10 {
                         let a = self.rng.range(0.0, PI * 2.0);
                         let spd = self.rng.range(25.0, 85.0);
@@ -2920,10 +3789,9 @@ impl GameEngine {
         let mut best_idx = None;
         let mut best_dist = sense_range;
         for (idx, d) in self.demons.iter().enumerate() {
-            if d.asleep || d.kind == DEMON_TEONI || d.spotted_player || d.seeing_player {
+            if d.asleep || d.kind == DEMON_TEONI || d.spotted_player || d.seeing_player || d.sun_burning {
                 continue;
             }
-            // Must not be directly inside demon's front FOV cone already
             if trainer_can_see(d.pos, d.dir, self.player_pos, d.sight_range, d.sight_fov) {
                 continue;
             }
@@ -2942,205 +3810,161 @@ impl GameEngine {
                     demon_id: d_clone.id,
                     points: pts,
                     corridor_width,
-                    in_kill_range: best_dist <= 40.0,
+                    in_kill_range: best_dist <= 42.0,
+                    proximity: 1.0,
+                    progress_idx: 0,
+                    gold_timer: 0.0,
                 };
             }
         }
     }
 
     // =========================================================================
-    // PLAYER COMBAT KIT (Section 5.1 & 5.4 — Light, Heavy, Dash-Light, Dash-Heavy, Executions)
+    // PLAYER COMBAT KIT (Update 1 Section 2.1: Startup Frames, Anti-Spam Intervals,
+    // Tighter Hitboxes, Zero Knockback, Momentum-Preserving Dash Attacks & Dual-Input Execution)
     // =========================================================================
-    fn update_manual_combat(&mut self) {
-        if self.water_wheel_timer > 0.0 || self.player_stun_timer > 0.0 || self.struggle.active {
+    fn update_pending_player_attack(&mut self, dt: f32) {
+        let Some(mut atk) = self.pending_attack.take() else {
+            return;
+        };
+        if self.player_stun_timer > 0.0 || self.struggle.active || self.exec_state.stage != EXEC_NONE {
+            return;
+        }
+        atk.startup_timer -= dt;
+        if atk.startup_timer > 0.0 {
+            self.pending_attack = Some(atk);
             return;
         }
 
-        // 1. Instant-Death Stealth Execution when reaching end of Stealth Red Thread (Section 5.6)
-        if self.attack_just_pressed && self.stealth_thread.active && self.stealth_thread.in_kill_range {
-            let tid = self.stealth_thread.demon_id;
-            if let Some(idx) = self.demons.iter().position(|d| d.id == tid && !d.asleep) {
-                self.stealth_thread.active = false;
-                self.perform_clean_decapitation(idx, true);
-                return;
-            }
-        }
+        // Execute the active hit frame after startup completes!
+        let dir = if self.aim_dir.norm() > 1e-4 {
+            self.aim_dir.normalize()
+        } else {
+            atk.aim_dir
+        };
+        self.player_facing = Self::vec_to_facing(dir, self.player_facing);
+        self.attack_swing_anim = if atk.is_heavy { 0.24 } else { 0.17 };
+        let is_fire = self.hinokami_timer > 0.0;
 
-        // 2. Posture-Broken Standard Execution via LMB (Section 5.4)
-        if self.attack_just_pressed && self.attack_timer <= 0.08 {
-            if let Some(exec_idx) = self.find_executable_demon() {
-                self.guard_held = false;
-                self.parry_window_timer = 0.0;
-                self.trigger_execution(exec_idx, self.player_atk(), self.base_slash_damage(), false);
-                return;
-            }
-        }
-
-        // 3. Dash-Light (1.5x) & Dash-Heavy (3.0x) when attacking during/immediately after Dash!
-        let in_dash_atk = self.dash_timer > 0.0 || self.dash_attack_window > 0.0;
-        if self.attack_timer <= 0.0 && in_dash_atk && (self.heavy_just_pressed || self.attack_just_pressed) {
-            let is_heavy = self.heavy_just_pressed;
-            self.dash_timer = 0.0;
-            self.dash_attack_window = 0.0;
-            self.guard_held = false;
-            self.parry_window_timer = 0.0;
-
-            let is_fire = self.hinokami_timer > 0.0;
-            let spd = self.attack_speed_mult();
-            let (cd, mut range, fov, mut dmg_mult, posture_dmg, kb, elem) = if is_heavy {
-                // Dash-Heavy Attack: 3.0x ATK, Very High posture damage!
-                (0.46 / spd, 62.0, 148.0, 3.00, 4.8, 210.0, if is_fire { 2 } else { 3 })
+        if atk.is_dash {
+            let (mut range, fov, mut dmg_mult, posture_dmg, elem) = if atk.is_heavy {
+                // Dash-Heavy (3.0x DMG, tighter hitbox, ZERO knockback, preserves dash velocity!)
+                (42.0, 106.0, 3.00, 4.6, if is_fire { 2 } else { 3 })
             } else {
-                // Dash-Light Attack: 1.5x ATK, Medium posture damage!
-                (0.28 / spd, 54.0, 120.0, 1.50, 2.4, 130.0, if is_fire { 2 } else { 1 })
+                // Dash-Light (1.5x DMG, tighter hitbox, ZERO knockback, preserves dash velocity!)
+                (36.0, 92.0, 1.50, 2.3, if is_fire { 2 } else { 1 })
             };
             if is_fire {
-                range *= 1.35;
+                range *= 1.28;
                 dmg_mult *= 1.55;
             }
-            // Forward lunge momentum along aim vector
-            self.player_vel = self.aim_dir.scale(if is_heavy { 160.0 } else { 195.0 });
-            self.attack_timer = cd;
-            self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
-
             self.slashes.push(SlashVfx {
                 pos: self.player_pos,
-                dir: self.aim_dir,
+                dir,
                 radius: range,
                 fov_deg: fov,
                 combo_step: 3,
                 element: elem,
-                timer: if is_heavy { 0.22 } else { 0.16 },
-                duration: if is_heavy { 0.22 } else { 0.16 },
+                timer: if atk.is_heavy { 0.20 } else { 0.15 },
+                duration: if atk.is_heavy { 0.20 } else { 0.15 },
             });
-            self.pending_sfx.push(if is_heavy { "heavy_slash" } else { "slash3" }.to_string());
-
+            self.pending_sfx.push(if atk.is_heavy { "heavy_slash" } else { "slash3" }.to_string());
             let dmg = self.base_slash_damage() * dmg_mult;
             let hit = self.apply_cone_slash(
                 self.player_pos,
-                self.aim_dir,
+                dir,
                 range,
                 fov,
                 dmg,
                 posture_dmg,
                 self.player_atk() * dmg_mult.min(2.0),
-                kb,
+                0.0, // ZERO knockback (Section 2.1)!
                 is_fire,
                 false,
                 false,
                 true,
             );
             if hit > 0 {
-                self.screen_shake = self.screen_shake.max(if is_heavy { 4.8 } else { 2.8 });
+                self.screen_shake = self.screen_shake.max(if atk.is_heavy { 4.2 } else { 2.4 });
             }
             return;
         }
 
-        // 4. Heavy Attack 3-Hit Combo (RMB / K — 2.5x ATK, High Posture Damage!)
-        if self.attack_timer <= 0.0 && (self.heavy_just_pressed || self.heavy_held) {
-            self.guard_held = false;
-            self.parry_window_timer = 0.0;
-            self.heavy_combo_step = (self.heavy_combo_step % 3) + 1;
-            let spd = self.attack_speed_mult();
-            let (cd, mut range, fov, posture_dmg, kb) = match self.heavy_combo_step {
-                1 => (0.44 / spd, 52.0, 124.0, 3.2, 145.0),
-                2 => (0.46 / spd, 56.0, 136.0, 3.6, 165.0),
-                _ => (0.56 / spd, 64.0, 158.0, 4.4, 210.0),
+        if atk.is_heavy {
+            // Heavy Attack (2.5x DMG, 3 variations, reduced/tighter hitbox, ZERO knockback!)
+            let (mut range, fov, posture_dmg) = match atk.combo_step {
+                1 => (35.0, 92.0, 3.2),
+                2 => (38.0, 100.0, 3.6),
+                _ => (42.0, 112.0, 4.4),
             };
-            let is_fire = self.hinokami_timer > 0.0;
             let mut dmg_mult = 2.50;
             if is_fire {
-                range *= 1.35;
+                range *= 1.28;
                 dmg_mult *= 1.55;
             }
-            self.attack_timer = cd;
-            self.combo_reset_timer = cd + 0.65;
-            self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
-
             self.slashes.push(SlashVfx {
                 pos: self.player_pos,
-                dir: self.aim_dir,
+                dir,
                 radius: range,
                 fov_deg: fov,
-                combo_step: self.heavy_combo_step,
+                combo_step: atk.combo_step,
                 element: if is_fire { 2 } else { 3 },
-                timer: 0.22,
-                duration: 0.22,
+                timer: 0.20,
+                duration: 0.20,
             });
             self.pending_sfx.push("heavy_slash".to_string());
-
             let dmg = self.base_slash_damage() * dmg_mult;
             let hit = self.apply_cone_slash(
                 self.player_pos,
-                self.aim_dir,
+                dir,
                 range,
                 fov,
                 dmg,
                 posture_dmg,
                 self.player_atk(),
-                kb,
+                0.0, // ZERO knockback (Section 2.1)!
                 is_fire,
                 false,
                 false,
                 true,
             );
             if hit > 0 {
-                self.screen_shake = self.screen_shake.max(4.0);
+                self.screen_shake = self.screen_shake.max(3.6);
             }
-            return;
-        }
-
-        // 5. Light Attack 3-Hit Combo (LMB / J — 1.0x ATK, Low-Medium Posture Damage!)
-        if self.attack_timer <= 0.0 && (self.attack_just_pressed || self.attack_held) {
-            self.guard_held = false;
-            self.parry_window_timer = 0.0;
-            let rhythm_bonus =
-                self.attack_just_pressed && self.rhythm_window_timer > 0.0 && self.combo_step > 0;
-            self.combo_step = (self.combo_step % 3) + 1;
-            let spd = self.attack_speed_mult();
-
-            let (cd, mut range, fov, posture_dmg, kb) = match self.combo_step {
-                1 => (0.27 / spd, 44.0, 112.0, 1.5, 95.0),
-                2 => (0.26 / spd, 46.0, 122.0, 1.7, 110.0),
-                _ => (0.37 / spd, 56.0, 152.0, 2.2, 165.0),
+        } else {
+            // Light Attack (1.0x DMG, 3 variations, reduced/tighter hitbox, ZERO knockback!)
+            let (mut range, fov, posture_dmg) = match atk.combo_step {
+                1 => (30.0, 84.0, 1.5),
+                2 => (32.0, 90.0, 1.7),
+                _ => (36.0, 102.0, 2.2),
             };
-
-            let is_fire = self.hinokami_timer > 0.0;
             let mut dmg_mult = 1.00;
             if is_fire {
-                range *= 1.35;
+                range *= 1.28;
                 dmg_mult *= 1.55;
             }
-            if rhythm_bonus {
+            if atk.rhythm_bonus {
                 dmg_mult *= 1.15;
                 self.pending_sfx.push("rhythm_bonus".to_string());
             }
-
-            self.attack_timer = cd;
-            self.combo_reset_timer = cd + 0.55;
-            self.rhythm_window_timer = cd + 0.24;
-            self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
-
             let element = if is_fire {
                 2
-            } else if self.combo_step == 3 {
+            } else if atk.combo_step == 3 {
                 1
             } else {
                 0
             };
-
             self.slashes.push(SlashVfx {
                 pos: self.player_pos,
-                dir: self.aim_dir,
+                dir,
                 radius: range,
                 fov_deg: fov,
-                combo_step: self.combo_step,
+                combo_step: atk.combo_step,
                 element,
-                timer: 0.16,
-                duration: 0.16,
+                timer: 0.15,
+                duration: 0.15,
             });
-
-            self.pending_sfx.push(match self.combo_step {
+            self.pending_sfx.push(match atk.combo_step {
                 1 => "slash1".to_string(),
                 2 => "slash2".to_string(),
                 _ => "slash3".to_string(),
@@ -3148,9 +3972,9 @@ impl GameEngine {
 
             if self.flowing_dance_timer > 0.0 {
                 self.projectiles.push(Projectile {
-                    pos: self.player_pos.add(self.aim_dir.scale(14.0)),
-                    vel: self.aim_dir.scale(260.0),
-                    radius: 14.0,
+                    pos: self.player_pos.add(dir.scale(12.0)),
+                    vel: dir.scale(260.0),
+                    radius: 12.0,
                     damage: self.base_slash_damage() * 0.72 * self.skill_damage_mult(),
                     element: if is_fire { 2 } else { 1 },
                     life: 0.55,
@@ -3158,52 +3982,156 @@ impl GameEngine {
                 });
             }
 
-            for _ in 0..(if self.combo_step == 3 { 10 } else { 5 }) {
-                let ang = self.aim_dir.y.atan2(self.aim_dir.x)
+            for _ in 0..(if atk.combo_step == 3 { 8 } else { 4 }) {
+                let ang = dir.y.atan2(dir.x)
                     + self.rng.range(-fov * 0.5, fov * 0.5) * PI / 180.0;
-                let dir = Vec2::new(ang.cos(), ang.sin());
+                let pdir = Vec2::new(ang.cos(), ang.sin());
                 let dist = self.rng.range(range * 0.45, range * 1.0);
                 let col = if is_fire {
                     [255, 130, 45, 255]
-                } else if self.combo_step == 3 || rhythm_bonus {
+                } else if atk.combo_step == 3 || atk.rhythm_bonus {
                     [80, 225, 255, 255]
                 } else {
                     [195, 235, 255, 230]
                 };
                 self.particles.push(Particle {
-                    pos: self.player_pos.add(dir.scale(dist)),
-                    vel: dir.scale(self.rng.range(35.0, 90.0)),
-                    size: if self.combo_step == 3 { 2.4 } else { 1.8 },
+                    pos: self.player_pos.add(pdir.scale(dist)),
+                    vel: pdir.scale(self.rng.range(30.0, 80.0)),
+                    size: if atk.combo_step == 3 { 2.2 } else { 1.6 },
                     color: col,
                     emissive: true,
-                    life: 0.24,
-                    max_life: 0.24,
+                    life: 0.22,
+                    max_life: 0.22,
                 });
             }
 
             let dmg = self.base_slash_damage() * dmg_mult;
             let hit_count = self.apply_cone_slash(
                 self.player_pos,
-                self.aim_dir,
+                dir,
                 range,
                 fov,
                 dmg,
                 posture_dmg,
                 self.player_atk(),
-                kb,
+                0.0, // ZERO knockback (Section 2.1)!
                 is_fire,
                 false,
-                rhythm_bonus,
+                atk.rhythm_bonus,
                 true,
             );
-            if hit_count > 0 && self.combo_step == 3 {
-                self.screen_shake = self.screen_shake.max(2.6);
+            if hit_count > 0 && atk.combo_step == 3 {
+                self.screen_shake = self.screen_shake.max(2.2);
             }
         }
     }
 
+    fn update_manual_combat(&mut self) {
+        if self.water_wheel_timer > 0.0
+            || self.player_stun_timer > 0.0
+            || self.struggle.active
+            || self.exec_state.stage != EXEC_NONE
+        {
+            return;
+        }
+
+        let exec_pressed = self.attack_just_pressed || self.heavy_just_pressed;
+
+        // 1. Dual-Input (LMB OR RMB) Instant Stealth Execution on Red-to-Gold Thread (Section 2.5)
+        if exec_pressed && self.stealth_thread.active && self.stealth_thread.in_kill_range {
+            let tid = self.stealth_thread.demon_id;
+            if let Some(idx) = self.demons.iter().position(|d| d.id == tid && !d.asleep) {
+                self.stealth_thread.active = false;
+                self.stealth_thread.proximity = 0.0;
+                self.stealth_thread.gold_timer = 0.0;
+                self.pending_attack = None;
+                self.start_execution_choreography(idx, None);
+                return;
+            }
+        }
+
+        // 2. Dual-Input (LMB OR RMB) Posture-Broken Execution (Section 2.5)
+        if exec_pressed && self.attack_timer <= 0.10 {
+            if let Some(exec_idx) = self.find_executable_demon() {
+                self.guard_held = false;
+                self.parry_window_timer = 0.0;
+                self.pending_attack = None;
+                self.trigger_execution(exec_idx, self.player_atk(), self.base_slash_damage(), false);
+                return;
+            }
+        }
+
+        if self.pending_attack.is_some() || self.attack_timer > 0.0 {
+            return;
+        }
+
+        // 3. Dash-Light (1.5x) & Dash-Heavy (3.0x): DO NOT cancel self.dash_timer or self.player_vel! (Section 2.1)
+        let in_dash_atk = self.dash_timer > 0.0 || self.dash_attack_window > 0.0;
+        if in_dash_atk && (self.heavy_just_pressed || self.attack_just_pressed) {
+            let is_heavy = self.heavy_just_pressed;
+            self.dash_attack_window = 0.0;
+            // NOTE: Intentionally keep self.dash_timer and self.player_vel untouched!
+            self.guard_held = false;
+            self.parry_window_timer = 0.0;
+            self.posture_regen_delay = 5.0;
+            self.attack_timer = if is_heavy { 0.60 } else { 0.30 };
+            self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
+            self.pending_attack = Some(PendingPlayerAttack {
+                is_heavy,
+                is_dash: true,
+                combo_step: 3,
+                startup_timer: if is_heavy { 0.14 } else { 0.08 },
+                rhythm_bonus: false,
+                aim_dir: self.aim_dir,
+            });
+            return;
+        }
+
+        // 4. Heavy Attack 3-Hit Combo (RMB / K): 0.60s cooldown interval, 0.30s startup! (Section 2.1)
+        if self.heavy_just_pressed || self.heavy_held {
+            self.guard_held = false;
+            self.parry_window_timer = 0.0;
+            self.posture_regen_delay = 5.0;
+            self.heavy_combo_step = (self.heavy_combo_step % 3) + 1;
+            self.attack_timer = 0.60;
+            self.combo_reset_timer = 1.15;
+            self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
+            self.pending_attack = Some(PendingPlayerAttack {
+                is_heavy: true,
+                is_dash: false,
+                combo_step: self.heavy_combo_step,
+                startup_timer: 0.30,
+                rhythm_bonus: false,
+                aim_dir: self.aim_dir,
+            });
+            return;
+        }
+
+        // 5. Light Attack 3-Hit Combo (LMB / J): 0.30s cooldown interval, 0.15s startup! (Section 2.1)
+        if self.attack_just_pressed || self.attack_held {
+            self.guard_held = false;
+            self.parry_window_timer = 0.0;
+            self.posture_regen_delay = 5.0;
+            let rhythm_bonus =
+                self.attack_just_pressed && self.rhythm_window_timer > 0.0 && self.combo_step > 0;
+            self.combo_step = (self.combo_step % 3) + 1;
+            self.attack_timer = 0.30;
+            self.combo_reset_timer = 0.90;
+            self.rhythm_window_timer = 0.56;
+            self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
+            self.pending_attack = Some(PendingPlayerAttack {
+                is_heavy: false,
+                is_dash: false,
+                combo_step: self.combo_step,
+                startup_timer: 0.15,
+                rhythm_bonus,
+                aim_dir: self.aim_dir,
+            });
+        }
+    }
+
     // =========================================================================
-    // EXECUTION, CLEAN DECAPITATION & NECK-CUTTING STRUGGLE (Section 5.4)
+    // MULTI-STAGE EXECUTION (`sleb` -> `srekk`) & BALANCED STRUGGLE (Section 2.5)
     // =========================================================================
     fn break_enemy_posture(&mut self, idx: usize) {
         if idx >= self.demons.len() {
@@ -3217,17 +4145,236 @@ impl GameEngine {
         d.vel = Vec2::new(0.0, 0.0);
         d.dash_timer = 0.0;
         d.iframe_timer = 0.0;
-        let d_pos = d.pos;
+        d.counter_pending = false;
+        d.combo_hits_left = 0;
         self.pending_sfx.push("posture_break".to_string());
-        self.push_text(d_pos.add(Vec2::new(0.0, -22.0)), "POSTURE BROKEN!", "#ff4b69", true);
-        self.rings.push(RingVfx {
-            pos: d_pos,
-            radius: 4.0,
-            max_radius: 46.0,
-            color: [255, 75, 105, 255],
-            life: 0.34,
-            max_life: 0.34,
-        });
+        // NO expanding red ring and NO floating arcade callout words (Section 2.5)!
+    }
+
+    fn compute_safe_dash_through(&self, origin: Vec2, target_pos: Vec2, dir: Vec2) -> Vec2 {
+        // Short raycast + slide_along_wall pre-check so Tanjiro NEVER clips into solid walls/rivers!
+        let mut pos = target_pos;
+        let step_dist = 4.0;
+        let total_through = 34.0;
+        let steps = (total_through / step_dist) as usize;
+        let mut vel = dir.normalize().scale(step_dist);
+        if vel.norm() < 1e-4 {
+            return origin;
+        }
+        for _ in 0..steps {
+            let mut next = pos.add(vel);
+            if self.hits_wall(next.x, pos.y) {
+                vel = vel.slide_along_wall(Vec2::new(1.0, 0.0));
+                next.x = pos.x;
+            }
+            if self.hits_wall(next.x, next.y) {
+                vel = vel.slide_along_wall(Vec2::new(0.0, 1.0));
+                next.y = pos.y;
+            }
+            if self.hits_wall(next.x, next.y) {
+                break;
+            }
+            pos = next;
+        }
+        if self.hits_wall(pos.x, pos.y) {
+            origin
+        } else {
+            pos
+        }
+    }
+
+    fn start_execution_choreography(
+        &mut self,
+        idx: usize,
+        win_damage: Option<f32>,
+    ) {
+        if idx >= self.demons.len() {
+            return;
+        }
+        let d_pos = self.demons[idx].pos;
+        let d_id = self.demons[idx].id;
+        let raw_dir = d_pos.sub(self.player_pos);
+        let dash_dir = if raw_dir.norm() > 1e-4 {
+            raw_dir.normalize()
+        } else {
+            self.aim_dir.normalize()
+        };
+        let exit_pos = self.compute_safe_dash_through(self.player_pos, d_pos, dash_dir);
+
+        self.aim_dir = dash_dir;
+        self.player_facing = Self::vec_to_facing(dash_dir, self.player_facing);
+        self.cam_focus = d_pos;
+        self.iframe_timer = 1.6;
+        self.camp_timer = 0.0;
+        self.demons[idx].vel = Vec2::new(0.0, 0.0);
+        self.demons[idx].ai_state = AI_STUNNED;
+        self.demons[idx].stun_timer = 2.0;
+
+        self.exec_state = ExecutionState {
+            stage: EXEC_LEAD_IN,
+            timer: 0.18, // Stage 1: ~0.18s smooth camera zoom + grading BEFORE strike launches!
+            demon_id: d_id,
+            start_pos: self.player_pos,
+            contact_pos: d_pos,
+            exit_pos,
+            dash_dir,
+            win_damage,
+            sleb_sfx_played: false,
+        };
+    }
+
+    fn update_execution_choreography(&mut self, real_dt: f32) {
+        let Some(idx) = self.demons.iter().position(|d| d.id == self.exec_state.demon_id) else {
+            self.exec_state.stage = EXEC_NONE;
+            return;
+        };
+
+        self.exec_state.timer -= real_dt;
+        self.cam_focus = self.demons[idx].pos;
+        let dash_dir = self.exec_state.dash_dir;
+
+        match self.exec_state.stage {
+            EXEC_LEAD_IN => {
+                // Stage 1 (~0.18s): Camera zooms in & grades smoothly BEFORE launch
+                if self.exec_state.timer <= 0.0 {
+                    self.exec_state.stage = EXEC_DASH;
+                    self.exec_state.timer = 0.09;
+                    self.pending_sfx.push("dodge".to_string());
+                }
+            }
+            EXEC_DASH => {
+                // Stage 2 (~0.09s): Auto-dash swiftly into target leaving palette afterimages
+                let t = (1.0 - self.exec_state.timer / 0.09).clamp(0.0, 1.0);
+                let next_p = self.exec_state.start_pos.add(
+                    self.exec_state.contact_pos.sub(self.exec_state.start_pos).scale(t),
+                );
+                if !self.hits_wall(next_p.x, next_p.y) {
+                    self.player_pos = next_p;
+                }
+                let col = self.tanjiro_palette_color();
+                self.afterimages.push(AfterImage {
+                    pos: self.player_pos,
+                    facing: self.player_facing,
+                    alpha: 0.72,
+                    color: col,
+                });
+
+                if self.exec_state.timer <= 0.0 {
+                    self.exec_state.stage = EXEC_SLEB;
+                    self.exec_state.timer = 0.36; // Stage 3: Ultra-slow-mo heavy contact pause!
+                    if !self.exec_state.sleb_sfx_played {
+                        self.exec_state.sleb_sfx_played = true;
+                        self.pending_sfx.push("exec_sleb".to_string());
+                    }
+                    self.screen_shake = self.screen_shake.max(2.4);
+                }
+            }
+            EXEC_SLEB => {
+                // Stage 3: Ultra-slow motion (NOT a dead freeze — creeps forward slightly!),
+                // enemy slides slightly along Tanjiro's dash vector, BOTH vibrate!
+                let creep = dash_dir.scale(22.0 * real_dt);
+                let next_d = self.demons[idx].pos.add(creep);
+                if !self.hits_wall(next_d.x, next_d.y) {
+                    self.demons[idx].pos = next_d;
+                }
+                let next_p = self.player_pos.add(dash_dir.scale(14.0 * real_dt));
+                if !self.hits_wall(next_p.x, next_p.y) {
+                    self.player_pos = next_p;
+                }
+
+                if self.exec_state.timer <= 0.0 {
+                    // Enter Stage 4: Snap-Through Cleave (`exec_srekk`)!
+                    self.exec_state.stage = EXEC_SREKK;
+                    self.exec_state.timer = 0.14;
+                    self.exec_state.start_pos = self.player_pos;
+                    self.pending_sfx.push("exec_srekk".to_string());
+                    self.hit_flash = 0.18;
+                    self.screen_shake = self.screen_shake.max(6.8);
+
+                    let d_pos = self.demons[idx].pos;
+                    self.slashes.push(SlashVfx {
+                        pos: d_pos.sub(dash_dir.scale(14.0)),
+                        dir: dash_dir,
+                        radius: 62.0,
+                        fov_deg: 155.0,
+                        combo_step: 3,
+                        element: 3,
+                        timer: 0.24,
+                        duration: 0.24,
+                    });
+
+                    // Wide, heavy directional blood splatter burst (persists 10 full minutes!)
+                    for i in 0..14 {
+                        let ang = dash_dir.y.atan2(dash_dir.x) + self.rng.range(-0.62, 0.62);
+                        let sd = Vec2::new(ang.cos(), ang.sin());
+                        let bpos = d_pos.add(sd.scale(self.rng.range(2.0, 38.0)));
+                        let scale = if i < 4 {
+                            self.rng.range(20.0, 32.0)
+                        } else {
+                            self.rng.range(11.0, 20.0)
+                        };
+                        self.pending_blood.push([
+                            bpos.x,
+                            bpos.y,
+                            sd.x,
+                            sd.y,
+                            scale,
+                            (self.rng.next_u64() % 4) as f32,
+                        ]);
+                    }
+
+                    // Apply execution damage (floating damage NUMBER only — NO red ring, NO arcade words!)
+                    let dealt = match self.exec_state.win_damage {
+                        None => {
+                            let lethal = self.demons[idx].hp.max(self.demons[idx].max_hp);
+                            self.demons[idx].hp = 0.0;
+                            lethal
+                        }
+                        Some(win_dmg) => {
+                            self.demons[idx].hp -= win_dmg;
+                            self.demons[idx].posture = 5.0;
+                            self.demons[idx].ai_state = AI_CHASE;
+                            self.demons[idx].stun_timer = 0.0;
+                            self.demons[idx].opening_thread_timer = 0.0;
+                            win_dmg
+                        }
+                    };
+                    self.demons[idx].last_hit_dir = dash_dir;
+                    self.demons[idx].hurt_flash = 0.25;
+                    self.push_text(
+                        d_pos.add(Vec2::new(0.0, -18.0)),
+                        &format!("{}", dealt.round() as i32),
+                        "#ff4b69",
+                        true,
+                    );
+                    self.cleanup_dead_demons();
+                }
+            }
+            EXEC_SREKK => {
+                // Stage 4: Snap out the far side at high speed!
+                let t = (1.0 - self.exec_state.timer / 0.14).clamp(0.0, 1.0);
+                let next_p = self.exec_state.start_pos.add(
+                    self.exec_state.exit_pos.sub(self.exec_state.start_pos).scale(t),
+                );
+                if !self.hits_wall(next_p.x, next_p.y) {
+                    self.player_pos = next_p;
+                }
+                let col = self.tanjiro_palette_color();
+                self.afterimages.push(AfterImage {
+                    pos: self.player_pos,
+                    facing: self.player_facing,
+                    alpha: 0.78,
+                    color: col,
+                });
+                if self.exec_state.timer <= 0.0 {
+                    self.exec_state.stage = EXEC_NONE;
+                    self.cinematic_timer = 0.12;
+                }
+            }
+            _ => {
+                self.exec_state.stage = EXEC_NONE;
+            }
+        }
     }
 
     fn trigger_execution(
@@ -3243,27 +4390,29 @@ impl GameEngine {
         let d_def = self.demons[idx].def;
         let d_pos = self.demons[idx].pos;
         let d_id = self.demons[idx].id;
-
-        // Close gap slightly toward demon neck
-        let to_demon = d_pos.sub(self.player_pos);
-        if to_demon.norm() > 20.0 {
-            let step_dir = to_demon.normalize();
-            let target_p = d_pos.sub(step_dir.scale(18.0));
-            if !self.hits_wall(target_p.x, target_p.y) {
-                self.player_pos = target_p;
-            }
-            self.aim_dir = step_dir;
-        }
-        self.cam_focus = d_pos;
+        self.camp_timer = 0.0;
 
         if atk_effective >= d_def {
-            // Outcome 1: Clean Decapitation (ATK_effective >= DEF_enemy) -> Instant Death!
-            self.perform_clean_decapitation(idx, false);
+            // Outcome 1: Clean Decapitation -> Multi-stage `sleb` -> `srekk` choreography!
+            self.start_execution_choreography(idx, None);
         } else {
-            // Outcome 2: Neck-Cutting Struggle (ATK_effective < DEF_enemy) -> NO slow-motion, infinite-time LMB spam!
+            // Outcome 2: Neck-Cutting Struggle (Section 2.5 Fix: slow steady pull 0.14-0.22/s, reduced gain per click!)
+            let to_demon = d_pos.sub(self.player_pos);
+            if to_demon.norm() > 20.0 {
+                let step_dir = to_demon.normalize();
+                let target_p = d_pos.sub(step_dir.scale(18.0));
+                if !self.hits_wall(target_p.x, target_p.y) {
+                    self.player_pos = target_p;
+                }
+                self.aim_dir = step_dir;
+            }
+            self.cam_focus = d_pos;
+
             let delta_def = (d_def - atk_effective).max(0.5);
-            let delta_click = 0.09 / (1.0 + 0.08 * delta_def);
-            let push_rate = 0.28 + 0.035 * delta_def;
+            // Slow steady downward resistance (0.14 - 0.22 / sec) so player clearly sees the clash
+            let push_rate = (0.14 + 0.008 * delta_def).clamp(0.14, 0.22);
+            // Primary difficulty scaling expressed via smaller bar gain per click
+            let delta_click = (0.085 / (1.0 + 0.14 * delta_def)).clamp(0.018, 0.085);
             let normal_dmg = self.base_slash_damage();
             let win_damage = if from_skill {
                 skill_doubled_dmg.max(normal_dmg * 10.0)
@@ -3285,76 +4434,7 @@ impl GameEngine {
             };
             self.iframe_timer = 1.0;
             self.pending_sfx.push("parry_clang".to_string());
-            self.push_text(d_pos.add(Vec2::new(0.0, -24.0)), "NECK STRUGGLE!", "#ff6b6b", true);
         }
-    }
-
-    fn perform_clean_decapitation(&mut self, idx: usize, is_stealth: bool) {
-        if idx >= self.demons.len() {
-            return;
-        }
-        let d_pos = self.demons[idx].pos;
-        let slash_dir = {
-            let v = d_pos.sub(self.player_pos);
-            if v.norm() > 1e-4 { v.normalize() } else { self.aim_dir }
-        };
-
-        self.demons[idx].last_hit_dir = slash_dir;
-        self.demons[idx].hp = 0.0;
-        self.demons[idx].opening_thread_timer = 0.0;
-
-        // Cinematic Presentation: 0.25x slow-motion, 1.22x zoom-in, crimson grading, razor SFX, blood burst!
-        self.cinematic_timer = 0.72;
-        self.cam_focus = d_pos;
-        self.hit_stop_timer = 0.06;
-        self.hit_flash = 0.20;
-        self.screen_shake = self.screen_shake.max(6.5);
-        self.iframe_timer = self.iframe_timer.max(0.8);
-        self.add_ult(18.0);
-        self.pending_sfx.push("decapitate".to_string());
-
-        self.slashes.push(SlashVfx {
-            pos: self.player_pos,
-            dir: slash_dir,
-            radius: 66.0,
-            fov_deg: 165.0,
-            combo_step: 3,
-            element: 3,
-            timer: 0.28,
-            duration: 0.28,
-        });
-        self.rings.push(RingVfx {
-            pos: d_pos,
-            radius: 5.0,
-            max_radius: 58.0,
-            color: [235, 52, 72, 255],
-            life: 0.36,
-            max_life: 0.36,
-        });
-        self.push_text(
-            d_pos.add(Vec2::new(0.0, -24.0)),
-            if is_stealth { "STEALTH SEVER!" } else { "DECAPITATED!" },
-            "#ff4b69",
-            true,
-        );
-
-        // Extra dramatic directional blood splatter burst (persists 10 full minutes!)
-        for i in 0..7 {
-            let ang = slash_dir.y.atan2(slash_dir.x) + self.rng.range(-0.48, 0.48);
-            let sd = Vec2::new(ang.cos(), ang.sin());
-            let bpos = d_pos.add(sd.scale(self.rng.range(2.0, 28.0)));
-            let scale = if i < 2 { self.rng.range(16.0, 22.0) } else { self.rng.range(8.0, 14.0) };
-            self.pending_blood.push([
-                bpos.x,
-                bpos.y,
-                sd.x,
-                sd.y,
-                scale,
-                (self.rng.next_u64() % 4) as f32,
-            ]);
-        }
-
-        self.cleanup_dead_demons();
     }
 
     fn handle_struggle_click(&mut self) {
@@ -3392,52 +4472,12 @@ impl GameEngine {
         }
 
         if self.struggle.progress >= 1.0 {
-            // WIN: Blade slices through! Deals 10x Normal Attack damage (or 2x Skill damage)!
+            // WIN: Launch `sleb` -> `srekk` snap-through cleave dealing 10x DMG (or 2x Skill DMG)!
             let win_dmg = self.struggle.win_damage;
             self.struggle.active = false;
-            let d_pos = self.demons[idx].pos;
-            let dir = {
-                let v = d_pos.sub(self.player_pos);
-                if v.norm() > 1e-4 { v.normalize() } else { self.aim_dir }
-            };
-            self.demons[idx].hp -= win_dmg;
-            self.demons[idx].last_hit_dir = dir;
-            self.demons[idx].hurt_flash = 0.28;
-            self.demons[idx].posture = 5.0;
-            self.demons[idx].ai_state = AI_RECOVER;
-            self.demons[idx].state_timer = 1.0;
-            self.demons[idx].stun_timer = 0.0;
-            self.demons[idx].opening_thread_timer = 0.0;
-
-            self.cinematic_timer = 0.58;
-            self.hit_flash = 0.22;
-            self.screen_shake = 7.0;
-            self.iframe_timer = 0.85;
-            self.pending_sfx.push("decapitate".to_string());
-            self.push_text(
-                d_pos.add(Vec2::new(0.0, -24.0)),
-                &format!("SEVERED! {}!", win_dmg.round() as i32),
-                "#ff4b69",
-                true,
-            );
-            // Directional blood burst even if boss survives
-            for _ in 0..6 {
-                let ang = dir.y.atan2(dir.x) + self.rng.range(-0.5, 0.5);
-                let sd = Vec2::new(ang.cos(), ang.sin());
-                let bp = d_pos.add(sd.scale(self.rng.range(4.0, 24.0)));
-                self.pending_blood.push([
-                    bp.x,
-                    bp.y,
-                    sd.x,
-                    sd.y,
-                    self.rng.range(10.0, 18.0),
-                    (self.rng.next_u64() % 4) as f32,
-                ]);
-            }
-            self.cleanup_dead_demons();
+            self.start_execution_choreography(idx, Some(win_dmg));
         } else if self.struggle.progress <= 0.0 {
-            // LOSS (Section 5.4): 5x Normal Attack gouge, demon shoves Tanjiro back,
-            // BOTH Demon Posture & Tanjiro Posture set to 5.0 / 10.0 (50%)!
+            // LOSS (Section 2.5): 5x DMG + enemy Posture 5.0/10.0 + Tanjiro knockback & Posture 5.0/10.0!
             let loss_dmg = self.struggle.loss_damage;
             self.struggle.active = false;
             let d_pos = self.demons[idx].pos;
@@ -3447,20 +4487,21 @@ impl GameEngine {
             };
             self.demons[idx].hp -= loss_dmg;
             self.demons[idx].hurt_flash = 0.22;
-            self.demons[idx].posture = 5.0; // Exact 5.0 / 10.0 (50%)
-            self.demons[idx].ai_state = AI_RECOVER;
-            self.demons[idx].state_timer = 0.85;
+            self.demons[idx].posture = 5.0;
+            self.demons[idx].ai_state = AI_CHASE;
+            self.demons[idx].state_timer = 0.15;
             self.demons[idx].stun_timer = 0.0;
             self.demons[idx].opening_thread_timer = 0.0;
 
-            self.posture = 5.0; // Exact 5.0 / 10.0 (50%)
+            self.posture = 5.0;
+            self.posture_regen_delay = 5.0;
             self.player_vel = push_back.scale(220.0);
             self.iframe_timer = 0.55;
             self.screen_shake = 5.0;
             self.pending_sfx.push("block_thud".to_string());
             self.push_text(
-                d_pos.add(Vec2::new(0.0, -20.0)),
-                &format!("GOUGED {} - REPELLED!", loss_dmg.round() as i32),
+                d_pos.add(Vec2::new(0.0, -16.0)),
+                &format!("{}", loss_dmg.round() as i32),
                 "#e8c374",
                 true,
             );
@@ -3469,8 +4510,34 @@ impl GameEngine {
     }
 
     // =========================================================================
-    // ENEMY REACTIVE DEFENSE AI & HIT RESOLUTION (Section 5.3)
+    // ENEMY REACTIVE DEFENSE AI (`AGI` Curve, Skill Mutual Recoil & Immediate Counter!)
     // =========================================================================
+    fn trigger_enemy_immediate_counter(&mut self, idx: usize) {
+        if idx >= self.demons.len() || self.demons[idx].sun_burning {
+            return;
+        }
+        let to_p = self.player_pos.sub(self.demons[idx].pos).normalize();
+        let dir = if to_p.norm() > 1e-4 { to_p } else { self.demons[idx].dir };
+        // Randomly either a fast single counter strike (1) or a rapid 2-3 hit counter chain!
+        let multi = self.rng.next_f32() < 0.45;
+        let hits = if multi {
+            2 + (self.rng.next_u64() % 2) as u8
+        } else {
+            1
+        };
+        let d = &mut self.demons[idx];
+        d.dir = dir;
+        d.lunge_dir = dir;
+        d.counter_pending = false;
+        d.combo_hits_left = hits;
+        d.ai_state = AI_WINDUP;
+        d.attack_is_heavy = false;
+        d.state_timer = 0.20; // Fast pinpoint red-glint normal strike (0.20s)!
+        d.windup_total = 0.20;
+        d.attack_hit_applied = false;
+        d.attack_posture_mult = 1.0;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn apply_cone_slash(
         &mut self,
@@ -3497,6 +4564,7 @@ impl GameEngine {
             return 0;
         }
 
+        self.camp_timer = 0.0; // Combat interaction resets 30s silent ambush timer!
         let player_agi = self.player_agi();
         let player_def = self.player_def();
         let mut any_hit = false;
@@ -3507,8 +4575,6 @@ impl GameEngine {
             }
             // 1. Enemy Dash i-frames -> completely immune to HP and Posture damage!
             if self.demons[idx].iframe_timer > 0.0 || self.demons[idx].dash_timer > 0.0 {
-                let p = self.demons[idx].pos;
-                self.push_text(p.add(Vec2::new(0.0, -16.0)), "EVADED", "#9bc5d9", false);
                 continue;
             }
 
@@ -3518,12 +4584,13 @@ impl GameEngine {
                 return 1;
             }
 
-            // 3. Enemy Reactive Defense AI (STRICTLY Neutral-State Only! Section 5.3)
+            // 3. Enemy Reactive Defense AI (Update 1 Section 2.3 Piecewise AGI Curve!)
             let is_enemy_neutral = matches!(
                 self.demons[idx].ai_state,
                 AI_PATROL | AI_WATCH | AI_CHASE
             ) && self.demons[idx].dash_timer <= 0.0
-                && self.demons[idx].stun_timer <= 0.0;
+                && self.demons[idx].stun_timer <= 0.0
+                && !self.demons[idx].sun_burning;
 
             if allow_reaction && is_enemy_neutral {
                 let d_agi = self.demons[idx].agi;
@@ -3531,9 +4598,17 @@ impl GameEngine {
                 let d_atk = self.demons[idx].atk;
                 let h_ratio = (self.demons[idx].hp / self.demons[idx].max_hp.max(1.0)).clamp(0.0, 1.0);
 
-                let p_react_normal = (0.30 * (d_agi / player_agi.max(1.0))).clamp(0.05, 0.75);
+                // Exact Section 2.3 piecewise AGI curve: r=1.0 -> 50%, r=2.0 -> 75%, r=3.0 -> 90%, clamped [10%, 90%]
+                let r = d_agi / player_agi.max(1.0);
+                let p_react_normal = if r < 1.0 {
+                    (0.50 * r).clamp(0.10, 0.90)
+                } else if r <= 2.0 {
+                    (0.50 + 0.25 * (r - 1.0)).clamp(0.10, 0.90)
+                } else {
+                    (0.75 + 0.15 * (r - 2.0)).clamp(0.10, 0.90)
+                };
                 let p_react = if is_skill {
-                    (p_react_normal * (d_def / atk_effective.max(1.0)).powf(1.25)).clamp(0.02, 0.45)
+                    (p_react_normal * (d_def / atk_effective.max(1.0)).powf(1.25)).clamp(0.04, 0.65)
                 } else {
                     p_react_normal
                 };
@@ -3545,16 +4620,15 @@ impl GameEngine {
                         let away = self.demons[idx].pos.sub(origin).normalize();
                         let side = Vec2::new(-away.y, away.x);
                         let dir_sign = if self.rng.next_f32() < 0.5 { 1.0 } else { -1.0 };
-                        let evade = away.scale(0.65).add(side.scale(0.75 * dir_sign)).normalize();
+                        let evade = away.scale(0.45).add(side.scale(0.88 * dir_sign)).normalize();
                         let d = &mut self.demons[idx];
                         d.ai_state = AI_DASH;
                         d.dash_dir = evade;
-                        d.dash_timer = if d.kind == DEMON_SWIFT { 0.30 } else { 0.22 };
+                        d.dash_timer = if d.kind == DEMON_SWIFT { 0.24 } else { 0.18 };
                         d.iframe_timer = d.dash_timer + 0.04;
                         d.state_timer = d.dash_timer;
-                        let p = d.pos;
+                        d.counter_pending = true; // Immediate Counter-Attack right after dash (Section 2.3)!
                         self.pending_sfx.push("dodge".to_string());
-                        self.push_text(p.add(Vec2::new(0.0, -16.0)), "DASH EVADE", "#7dcfff", false);
                         continue;
                     } else {
                         // Guard/Parry split weighted by remaining HP ratio h!
@@ -3566,34 +4640,47 @@ impl GameEngine {
                             let d_pos = self.demons[idx].pos;
                             self.demons[idx].posture = (self.demons[idx].posture - p_loss).max(0.0);
                             self.demons[idx].posture_regen_delay = 2.6;
-                            self.demons[idx].vel = self.demons[idx].vel.add(dir.scale(70.0));
                             self.pending_sfx.push("block_thud".to_string());
-                            self.spawn_sparks(d_pos, false);
-                            self.push_text(d_pos.add(Vec2::new(0.0, -16.0)), "BLOCKED", "#e09348", false);
+                            self.spawn_sparks(d_pos, dir, false);
                             if self.demons[idx].posture <= 0.0 {
                                 self.break_enemy_posture(idx);
                             }
                             continue;
                         } else {
-                            // Enemy PERFECT PARRY: negates HP damage, drains Tanjiro's posture!
+                            // Enemy PERFECT PARRY: negates HP damage, drains Tanjiro posture, yellow WebGL2 flash,
+                            // Mutual Recoil on Skill Parry (Section 2.1), and Immediate Counter-Attack (Section 2.3)!
                             let ratio = (d_atk / player_def.max(1.0)).clamp(0.4, 3.0);
                             let p_loss = 2.5 * ratio;
                             let d_pos = self.demons[idx].pos;
+                            let collision_normal = {
+                                let v = d_pos.sub(self.player_pos);
+                                if v.norm() > 1e-4 { v.normalize() } else { dir }
+                            };
                             self.posture = (self.posture - p_loss).max(0.0);
+                            self.posture_regen_delay = 5.0;
                             self.hit_stop_timer = 0.05; // 50ms micro hit-stop
                             self.pending_sfx.push("parry_clang".to_string());
-                            self.spawn_sparks(d_pos, true);
-                            self.push_text(d_pos.add(Vec2::new(0.0, -18.0)), "PARRIED!", "#ffd166", true);
+                            self.spawn_sparks(d_pos, collision_normal, true);
+
+                            // Section 2.1: Skill Parry Mutual Recoil — BOTH Tanjiro and enemy knocked back!
+                            if is_skill {
+                                self.demons[idx].vel = self.demons[idx].vel.add(collision_normal.scale(175.0));
+                                self.player_vel = self.player_vel.add(collision_normal.scale(-175.0));
+                                self.screen_shake = self.screen_shake.max(4.5);
+                            }
+
                             if self.posture <= 0.0 {
                                 self.trigger_player_posture_break();
                             }
+                            // Section 2.3: Immediate Counter-Attack after enemy Parry!
+                            self.trigger_enemy_immediate_counter(idx);
                             continue;
                         }
                     }
                 }
             }
 
-            // 4. Direct Hit Connects!
+            // 4. Direct Hit Connects! (ZERO knockback for player normal/heavy attacks!)
             any_hit = true;
             let is_crit = self.rng.next_f32() < self.crit_chance();
             let mut final_dmg = base_dmg;
@@ -3620,7 +4707,9 @@ impl GameEngine {
             d.posture_regen_delay = 2.6;
             d.hurt_flash = 0.15;
             d.last_hit_dir = kb_dir;
-            d.vel = d.vel.add(kb_dir.scale(knockback * kb_resist));
+            if knockback > 0.0 {
+                d.vel = d.vel.add(kb_dir.scale(knockback * kb_resist));
+            }
             d.spotted_player = true;
             if apply_burn {
                 d.burn_timer = 3.2;
@@ -3629,28 +4718,20 @@ impl GameEngine {
             let d_pos = d.pos;
             let broken_now = d.hp > 0.0 && d.posture <= 0.0 && d.ai_state != AI_STUNNED;
 
-            if is_crit {
-                self.push_text(
-                    d_pos.add(Vec2::new(0.0, -14.0)),
-                    &format!("{}*", final_dmg.round() as i32),
-                    "#e09348",
-                    false,
-                );
+            // Keep floating DAMAGE NUMBERS ONLY (Section 2.5)!
+            let num_col = if is_crit {
+                "#e09348"
             } else if rhythm_bonus {
-                self.push_text(
-                    d_pos.add(Vec2::new(0.0, -14.0)),
-                    &format!("{}+", final_dmg.round() as i32),
-                    "#7dcfff",
-                    false,
-                );
+                "#7dcfff"
             } else {
-                self.push_text(
-                    d_pos.add(Vec2::new(0.0, -12.0)),
-                    &format!("{}", final_dmg.round() as i32),
-                    "#eee4cf",
-                    false,
-                );
-            }
+                "#eee4cf"
+            };
+            self.push_text(
+                d_pos.add(Vec2::new(0.0, -14.0)),
+                &format!("{}", final_dmg.round() as i32),
+                num_col,
+                is_crit,
+            );
 
             for _ in 0..6 {
                 let v = kb_dir
@@ -3674,7 +4755,7 @@ impl GameEngine {
         }
 
         if any_hit {
-            self.add_ult(3.0);
+            // NO ULT gain on hits — ULT fills EXCLUSIVELY from killing enemies (Section 2.2)!
             self.pending_sfx.push("hit".to_string());
         }
 
@@ -3682,20 +4763,28 @@ impl GameEngine {
         if any_hit { 1 } else { 0 }
     }
 
-    fn spawn_sparks(&mut self, pos: Vec2, is_parry: bool) {
-        let count = if is_parry { 16 } else { 8 };
+    fn spawn_sparks(&mut self, pos: Vec2, normal_dir: Vec2, is_parry: bool) {
+        // Section 2.2: NO expanding yellow ring! Bright directional sparks + dynamic yellow WebGL2 point-light flash!
+        let base_ang = normal_dir.y.atan2(normal_dir.x);
+        let count = if is_parry { 20 } else { 8 };
         for _ in 0..count {
-            let a = self.rng.range(0.0, PI * 2.0);
-            let spd = if is_parry {
-                self.rng.range(75.0, 185.0)
+            // Directional spark spray biased along perpendicular/forward deflection fan
+            let spread = if is_parry {
+                self.rng.range(-1.35, 1.35)
             } else {
-                self.rng.range(35.0, 95.0)
+                self.rng.range(-1.8, 1.8)
+            };
+            let a = base_ang + spread;
+            let spd = if is_parry {
+                self.rng.range(95.0, 235.0)
+            } else {
+                self.rng.range(40.0, 100.0)
             };
             let col = if is_parry {
-                if self.rng.next_f32() < 0.35 {
-                    [110, 235, 255, 255]
+                if self.rng.next_f32() < 0.25 {
+                    [255, 250, 210, 255]
                 } else {
-                    [255, 224, 115, 255]
+                    [255, 214, 72, 255]
                 }
             } else {
                 [245, 145, 58, 255]
@@ -3706,35 +4795,30 @@ impl GameEngine {
                 size: if is_parry { 2.4 } else { 1.8 },
                 color: col,
                 emissive: true,
-                life: if is_parry { 0.30 } else { 0.20 },
-                max_life: if is_parry { 0.30 } else { 0.20 },
+                life: if is_parry { 0.28 } else { 0.18 },
+                max_life: if is_parry { 0.28 } else { 0.18 },
             });
         }
         if is_parry {
-            self.rings.push(RingVfx {
+            // Brief dynamic yellow point-light flash casting real-time shadows in WebGL2!
+            self.parry_flashes.push(ParryFlash {
                 pos,
-                radius: 4.0,
-                max_radius: 36.0,
-                color: [255, 232, 130, 255],
-                life: 0.22,
-                max_life: 0.22,
+                timer: 0.16,
+                max_timer: 0.16,
             });
         }
     }
 
     fn trigger_player_posture_break(&mut self) {
         self.posture = 0.0;
-        self.player_stun_timer = 3.0; // Exact 3.0s Posture Break Stun (Section 5.2)
+        self.player_stun_timer = 3.0; // Exact 3.0s Posture Break Stun
+        self.posture_regen_delay = 5.0;
         self.guard_held = false;
         self.parry_window_timer = 0.0;
+        self.pending_attack = None;
         self.screen_shake = self.screen_shake.max(5.5);
         self.pending_sfx.push("posture_break".to_string());
-        self.push_text(
-            self.player_pos.add(Vec2::new(0.0, -22.0)),
-            "POSTURE BROKEN! (3s)",
-            "#ff4b69",
-            true,
-        );
+        // NO floating arcade callout words (Section 2.5)!
     }
 
     fn resolve_enemy_hit_on_player(
@@ -3745,29 +4829,46 @@ impl GameEngine {
         posture_mult: f32,
         hit_knockback: Vec2,
     ) {
-        // Complete immunity during Dash i-frames or cinematics (Section 5.1)
+        // Complete immunity during Dash i-frames, Struggle, or Execution cinematics
         if self.iframe_timer > 0.0
             || self.dash_timer > 0.0
             || self.water_wheel_timer > 0.0
             || self.struggle.active
+            || self.exec_state.stage != EXEC_NONE
             || self.cinematic_timer > 0.0
         {
             return;
         }
 
+        self.camp_timer = 0.0; // Enemy interaction resets 30s silent ambush timer!
         let player_def = self.player_def();
 
-        // 1. PERFECT PARRY (Pressed F within <= 0.30s before impact — Section 5.2!)
-        if self.parry_window_timer > 0.0 && self.player_stun_timer <= 0.0 {
+        // Section 2.2: Directional Block & Parry (Front & Sides ONLY — ~200 deg hemisphere via Vec2::dot!)
+        let incoming_dir = if let Some(idx) = source_idx {
+            if idx < self.demons.len() {
+                self.demons[idx].pos.sub(self.player_pos).normalize()
+            } else {
+                hit_knockback.scale(-1.0).normalize()
+            }
+        } else {
+            hit_knockback.scale(-1.0).normalize()
+        };
+        let guard_facing = self.aim_dir.normalize();
+        // 200 deg total arc => +/-100 deg half-angle => cos(100 deg) ≈ -0.1736
+        let min_front_side_dot = (100.0_f32 * PI / 180.0).cos();
+        let can_defend_direction = incoming_dir.norm() < 1e-4
+            || guard_facing.dot(incoming_dir) >= min_front_side_dot;
+
+        // 1. PERFECT PARRY (Pressed F within <= 0.30s before impact AND attack is in front/sides!)
+        if can_defend_direction && self.parry_window_timer > 0.0 && self.player_stun_timer <= 0.0 {
             self.parry_window_timer = 0.0;
-            self.posture = (self.posture + 1.0).min(10.0); // Immediate +1.0 Posture recovery!
-            self.hit_stop_timer = 0.05; // 50ms micro hit-stop!
+            self.posture = (self.posture + 1.0).min(10.0); // Immediate +1.0 Posture recovery
+            self.hit_stop_timer = 0.05; // 50ms micro hit-stop
             self.screen_shake = self.screen_shake.max(3.8);
-            self.add_ult(8.5);
             self.pending_sfx.push("parry_clang".to_string());
-            let spark_pos = self.player_pos.add(self.aim_dir.scale(10.0));
-            self.spawn_sparks(spark_pos, true);
-            self.push_text(self.player_pos.add(Vec2::new(0.0, -20.0)), "PERFECT PARRY!", "#ffd166", true);
+            let spark_pos = self.player_pos.add(guard_facing.scale(10.0));
+            self.spawn_sparks(spark_pos, incoming_dir, true);
+            // NO ULT gain on parry (Section 2.2), NO arcade callout words (Section 2.5)!
 
             // Inflict inverse-ratio heavy posture damage on attacking enemy!
             if let Some(idx) = source_idx {
@@ -3785,37 +4886,60 @@ impl GameEngine {
             return;
         }
 
-        // 2. BLOCK (Holding F / Guard — Section 5.2!)
-        if self.guard_held && self.player_stun_timer <= 0.0 && self.attack_timer <= 0.0 {
+        // 2. BLOCK (Holding F / Guard AND attack is in front/sides!)
+        if can_defend_direction
+            && self.guard_held
+            && self.player_stun_timer <= 0.0
+            && self.attack_timer <= 0.0
+            && self.pending_attack.is_none()
+        {
             let ratio = (attacker_atk / player_def.max(1.0)).clamp(0.4, 3.0);
             let p_block = (2.0 * posture_mult) * ratio;
             self.posture = (self.posture - p_block).max(0.0);
+            self.posture_regen_delay = 5.0; // Blocking resets 5-second posture delay!
             self.player_vel = self.player_vel.add(hit_knockback.scale(85.0));
             self.iframe_timer = 0.18;
             self.pending_sfx.push("block_thud".to_string());
-            self.spawn_sparks(self.player_pos.add(self.aim_dir.scale(8.0)), false);
-            self.push_text(
-                self.player_pos.add(Vec2::new(0.0, -18.0)),
-                &format!("BLOCK -{:.1}P", p_block),
-                "#e09348",
-                false,
-            );
+            self.spawn_sparks(self.player_pos.add(guard_facing.scale(8.0)), incoming_dir, false);
             if self.posture <= 0.0 {
                 self.trigger_player_posture_break();
             }
             return;
         }
 
-        // 3. UNGUARDED DIRECT HIT (NO full-screen red damage flash!)
+        // 3. UNGUARDED DIRECT HIT (Attacks from behind also land here! NO full-screen red flash!)
         let reduction = (self.stats.willpower as f32 * 0.04).min(0.40);
         let taken = (raw_damage * (1.0 - reduction)).max(1.0);
         self.hp = (self.hp - taken).max(0.0);
         self.posture = (self.posture - 1.4).max(0.0);
-        self.iframe_timer = 0.58;
+        self.posture_regen_delay = 5.0;
+        self.iframe_timer = 0.52;
         self.hurt_flash = 0.25;
+        self.pending_attack = None;
         self.player_vel = self.player_vel.add(hit_knockback.scale(145.0));
         self.screen_shake = self.screen_shake.max(4.0);
         self.pending_sfx.push("player_hit".to_string());
+
+        // Section 2.5: Small persistent ground blood splatter whenever Tanjiro takes damage!
+        let bdir = if hit_knockback.norm() > 1e-4 {
+            hit_knockback.normalize()
+        } else {
+            Vec2::new(1.0, 0.0)
+        };
+        for _ in 0..3 {
+            let ang = bdir.y.atan2(bdir.x) + self.rng.range(-0.7, 0.7);
+            let sd = Vec2::new(ang.cos(), ang.sin());
+            let bp = self.player_pos.add(sd.scale(self.rng.range(1.0, 9.0)));
+            self.pending_blood.push([
+                bp.x,
+                bp.y,
+                sd.x,
+                sd.y,
+                self.rng.range(6.0, 10.5),
+                (self.rng.next_u64() % 4) as f32,
+            ]);
+        }
+
         self.push_text(
             self.player_pos.add(Vec2::new(0.0, -18.0)),
             &format!("-{}", taken.round() as i32),
@@ -3824,6 +4948,7 @@ impl GameEngine {
         );
         if self.hp <= 0.0 {
             self.stage_status = 2;
+            self.died_during_boss = self.teoni_spawned && !self.teoni_defeated;
             self.pending_sfx.push("game_over".to_string());
         }
     }
@@ -3838,16 +4963,10 @@ impl GameEngine {
         let atk_skill = self.skill_effective_atk(skill_id);
         let is_fire = self.hinokami_timer > 0.0;
 
-        // Check if an executable Posture-Broken enemy is in skill reach -> 2x Skill Execution (Section 5.4)!
+        // Check if an executable Posture-Broken enemy is in skill reach -> 2x Skill Execution!
         if let Some(exec_idx) = self.find_executable_demon() {
             let sun_bonus = if is_fire && !is_ultimate_skill(skill_id) { 1.40 } else { 1.0 };
             let doubled = base * skill_atk_multiplier(skill_id) * sun_bonus * 2.0;
-            self.push_text(
-                self.player_pos.add(Vec2::new(0.0, -24.0)),
-                if is_fire { "2x SUN SKILL EXECUTION!" } else { "2x SKILL EXECUTION!" },
-                if is_fire { "#ff9e3b" } else { "#5ce1ff" },
-                true,
-            );
             self.pending_sfx.push(if is_fire { "hinokami_roar" } else { "water_skill" }.to_string());
             self.trigger_execution(exec_idx, atk_skill, doubled, true);
             return;
@@ -3890,12 +5009,6 @@ impl GameEngine {
                     }
                     self.screen_shake = self.screen_shake.max(6.2);
                     self.pending_sfx.push("hinokami_roar".to_string());
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -24.0)),
-                        "HINOKAMI: CLEAR BLUE SKY!",
-                        "#ff9e3b",
-                        true,
-                    );
                     self.apply_cone_slash(
                         self.player_pos,
                         self.aim_dir,
@@ -3923,12 +5036,6 @@ impl GameEngine {
                     });
                     self.screen_shake = self.screen_shake.max(4.5);
                     self.pending_sfx.push("water_skill".to_string());
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -22.0)),
-                        "I: WATER SURFACE SLASH",
-                        "#5ce1ff",
-                        false,
-                    );
                     self.apply_cone_slash(
                         self.player_pos,
                         self.aim_dir,
@@ -3976,20 +5083,8 @@ impl GameEngine {
                     });
                     self.screen_shake = self.screen_shake.max(5.5);
                     self.pending_sfx.push("hinokami_roar".to_string());
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -24.0)),
-                        "HINOKAMI: RAGING SUN!",
-                        "#ff9e3b",
-                        true,
-                    );
                 } else {
                     self.pending_sfx.push("water_skill".to_string());
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -22.0)),
-                        "II: WATER WHEEL",
-                        "#5ce1ff",
-                        false,
-                    );
                 }
             }
             3 => {
@@ -4016,12 +5111,6 @@ impl GameEngine {
                         timer: 0.24,
                         duration: 0.24,
                     });
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -24.0)),
-                        "HINOKAMI: BURNING BONES!",
-                        "#ff9e3b",
-                        true,
-                    );
                     self.apply_cone_slash(
                         self.player_pos,
                         self.aim_dir,
@@ -4047,12 +5136,6 @@ impl GameEngine {
                         life: 0.35,
                         max_life: 0.35,
                     });
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -22.0)),
-                        "III: FLOWING DANCE",
-                        "#73daca",
-                        false,
-                    );
                 }
             }
             4 => {
@@ -4061,29 +5144,15 @@ impl GameEngine {
                 self.pending_tides.push(PendingTide { timer: 0.12, wave_index: 1 });
                 self.pending_tides.push(PendingTide { timer: 0.24, wave_index: 2 });
                 if is_fire {
-                    // Hinokami Kagura: Fire Wheel — rapid 3-hit scorching spiral strikes!
                     self.pending_sfx.push("hinokami_roar".to_string());
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -24.0)),
-                        "HINOKAMI: FIRE WHEEL!",
-                        "#ff9e3b",
-                        true,
-                    );
                 } else {
                     self.pending_sfx.push("water_skill".to_string());
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -22.0)),
-                        "IV: STRIKING TIDE",
-                        "#5ce1ff",
-                        false,
-                    );
                 }
             }
             5 => {
                 self.whirlpool_timer = 0.52;
                 self.whirlpool_burst_done = false;
                 if is_fire {
-                    // Hinokami Kagura: Solar Heat Haze — fiery vortex & explosive solar shockwave!
                     self.pending_sfx.push("hinokami_roar".to_string());
                     self.rings.push(RingVfx {
                         pos: self.player_pos,
@@ -4093,12 +5162,6 @@ impl GameEngine {
                         life: 0.36,
                         max_life: 0.36,
                     });
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -24.0)),
-                        "HINOKAMI: SOLAR HEAT HAZE!",
-                        "#ff9e3b",
-                        true,
-                    );
                 } else {
                     self.pending_sfx.push("water_skill".to_string());
                     self.rings.push(RingVfx {
@@ -4109,12 +5172,6 @@ impl GameEngine {
                         life: 0.36,
                         max_life: 0.36,
                     });
-                    self.push_text(
-                        self.player_pos.add(Vec2::new(0.0, -22.0)),
-                        "VI: WHIRLPOOL",
-                        "#5ce1ff",
-                        false,
-                    );
                 }
             }
             6 => {
@@ -4145,12 +5202,6 @@ impl GameEngine {
                         duration: 0.28,
                     });
                 }
-                self.push_text(
-                    impact.add(Vec2::new(0.0, -22.0)),
-                    if is_fire { "HINOKAMI: BENEFICENT RADIANCE!" } else { "VIII: WATERFALL BASIN" },
-                    if is_fire { "#ff9e3b" } else { "#5ce1ff" },
-                    true,
-                );
                 let mut broken_list = Vec::new();
                 let mut hit_positions = Vec::new();
                 for (i, d) in self.demons.iter_mut().enumerate() {
@@ -4205,9 +5256,29 @@ impl GameEngine {
                 self.cleanup_dead_demons();
             }
             7 => {
+                // Water Breathing Ultimate — Tenth Form: Constant Flux (Section 4.4):
+                // High-damage auto-locking omni-directional dash-slash assault!
+                // Locks onto one target and rapidly dashes back-and-forth slicing it until DEAD, then chains to the next demon!
                 self.constant_flux_timer = self.constant_flux_duration();
-                self.constant_flux_tick = 0.05;
+                self.constant_flux_tick = 0.02;
                 self.constant_flux_hits = 0;
+                self.constant_flux_angle = self.aim_dir.y.atan2(self.aim_dir.x);
+                self.iframe_timer = self.iframe_timer.max(0.35);
+                // Lock onto current lock-on target if alive, else nearest living demon within 340px
+                let preferred = self
+                    .lock_on_id
+                    .filter(|&id| self.demons.iter().any(|d| d.id == id && d.hp > 0.0));
+                self.constant_flux_target_id = preferred.or_else(|| {
+                    self.demons
+                        .iter()
+                        .filter(|d| d.hp > 0.0 && d.pos.sub(self.player_pos).norm() <= 340.0)
+                        .min_by(|a, b| {
+                            let da = a.pos.sub(self.player_pos).norm();
+                            let db = b.pos.sub(self.player_pos).norm();
+                            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|d| d.id)
+                });
                 self.hit_flash = 0.14;
                 self.screen_shake = self.screen_shake.max(6.0);
                 self.pending_sfx.push("water_skill".to_string());
@@ -4219,12 +5290,6 @@ impl GameEngine {
                     life: 0.45,
                     max_life: 0.45,
                 });
-                self.push_text(
-                    self.player_pos.add(Vec2::new(0.0, -26.0)),
-                    "X: CONSTANT FLUX!",
-                    "#44e2ff",
-                    true,
-                );
             }
             8 => {
                 self.hinokami_timer = self.hinokami_duration();
@@ -4239,12 +5304,6 @@ impl GameEngine {
                     life: 0.45,
                     max_life: 0.45,
                 });
-                self.push_text(
-                    self.player_pos.add(Vec2::new(0.0, -26.0)),
-                    "HINOKAMI KAGURA: DANCE!",
-                    "#ff9e3b",
-                    true,
-                );
             }
             _ => {}
         }
@@ -4299,7 +5358,8 @@ impl GameEngine {
                 }
             }
             if !hits.is_empty() {
-                self.add_ult(if is_fire { 5.0 } else { 4.0 });
+                self.camp_timer = 0.0;
+                // NO ULT gain on hits — ULT fills EXCLUSIVELY from killing enemies (Section 2.2)!
                 self.pending_sfx.push("hit".to_string());
                 for p in hits {
                     self.push_text(
@@ -4469,55 +5529,178 @@ impl GameEngine {
 
         if self.constant_flux_timer > 0.0 {
             self.constant_flux_timer = (self.constant_flux_timer - dt).max(0.0);
-            self.constant_flux_angle += dt * 5.8;
+            self.constant_flux_angle += dt * 4.5;
             self.constant_flux_tick -= dt;
+            self.iframe_timer = self.iframe_timer.max(0.20);
 
-            let dragon_head = self.player_pos.add(Vec2::new(
-                self.constant_flux_angle.cos() * 48.0,
-                self.constant_flux_angle.sin() * 48.0,
-            ));
+            // Validate locked target: NEVER switch to another demon until the current target is DEAD!
+            let mut target_idx = self
+                .constant_flux_target_id
+                .and_then(|tid| self.demons.iter().position(|d| d.id == tid && d.hp > 0.0));
+
+            if target_idx.is_none() {
+                // Current target dead or none -> chain immediately to nearest living demon within 340px!
+                let mut best_i = None;
+                let mut best_dist = 340.0f32;
+                for (i, d) in self.demons.iter().enumerate() {
+                    if d.hp <= 0.0 {
+                        continue;
+                    }
+                    let dist = d.pos.sub(self.player_pos).norm();
+                    if dist < best_dist {
+                        best_dist = dist;
+                        best_i = Some(i);
+                    }
+                }
+                if let Some(bi) = best_i {
+                    self.demons[bi].asleep = false;
+                    self.constant_flux_target_id = Some(self.demons[bi].id);
+                    target_idx = Some(bi);
+                } else {
+                    self.constant_flux_target_id = None;
+                }
+            }
+
+            // Swirling Water Dragon foam trail particles following Tanjiro
             for _ in 0..2 {
+                let ang = self.constant_flux_angle + self.rng.range(-0.6, 0.6);
+                let rad = self.rng.range(10.0, 26.0);
                 self.particles.push(Particle {
-                    pos: dragon_head.add(Vec2::new(self.rng.range(-5.0, 5.0), self.rng.range(-5.0, 5.0))),
-                    vel: Vec2::new(self.rng.range(-20.0, 20.0), self.rng.range(-20.0, 20.0)),
-                    size: 3.0,
-                    color: [65, 225, 255, 255],
+                    pos: self.player_pos.add(Vec2::new(ang.cos() * rad, ang.sin() * rad)),
+                    vel: Vec2::new(self.rng.range(-25.0, 25.0), self.rng.range(-25.0, 25.0)),
+                    size: 2.6,
+                    color: [65, 225, 255, 240],
                     emissive: true,
-                    life: 0.35,
-                    max_life: 0.35,
+                    life: 0.30,
+                    max_life: 0.30,
                 });
             }
 
             if self.constant_flux_tick <= 0.0 {
-                self.constant_flux_tick = 0.26;
+                self.constant_flux_tick = 0.22;
                 let lv7 = self.skill_level_dmg_mult(7);
-                let escalating = 1.0 + (self.constant_flux_hits as f32 * 0.12).min(1.8);
-                let tick_dmg = base * lv7 * 1.15 * escalating;
-                let mut hits = Vec::new();
-                for d in &mut self.demons {
-                    if d.asleep || d.iframe_timer > 0.0 {
-                        continue;
+                let escalating = 1.0 + (self.constant_flux_hits as f32 * 0.14).min(1.68);
+                let blitz_dmg = base * lv7 * 2.15 * escalating;
+
+                if let Some(ti) = target_idx {
+                    let old_pos = self.player_pos;
+                    let t_pos = self.demons[ti].pos;
+                    let t_radius = self.demons[ti].radius;
+
+                    // Omni-directional golden-angle dash-slash across target (alternating sides through center!)
+                    let slash_ang = self.constant_flux_angle + 2.39996 * (self.constant_flux_hits as f32 + 1.0);
+                    self.constant_flux_angle = slash_ang;
+                    let slash_dir = Vec2::new(slash_ang.cos(), slash_ang.sin());
+
+                    // Pick wall-safe exit point on the far side of the locked demon
+                    let mut exit_pos = t_pos.add(slash_dir.scale(26.0 + t_radius * 0.5));
+                    if self.hits_wall(exit_pos.x, exit_pos.y) {
+                        let mut found = false;
+                        for &try_dist in &[20.0f32, 14.0, -24.0, -16.0] {
+                            let cand = t_pos.add(slash_dir.scale(try_dist));
+                            if !self.hits_wall(cand.x, cand.y) {
+                                exit_pos = cand;
+                                found = true;
+                                break;
+                            }
+                        }
+                        if !found {
+                            exit_pos = t_pos;
+                        }
                     }
-                    let diff = d.pos.sub(self.player_pos);
-                    if diff.norm() <= 68.0 + d.radius {
-                        let push_dir = diff.normalize();
-                        d.hp -= tick_dmg;
-                        d.posture = (d.posture - 1.2).max(0.0);
-                        d.posture_regen_delay = 2.6;
-                        d.hurt_flash = 0.12;
-                        d.last_hit_dir = push_dir;
-                        d.vel = d.vel.add(push_dir.scale(75.0));
-                        self.constant_flux_hits += 1;
-                        hits.push(d.pos);
+
+                    // Water-Dragon omni-directional afterimage streak from old_pos -> t_pos -> exit_pos!
+                    for step in 0..4 {
+                        let frac = step as f32 / 3.0;
+                        let p = old_pos.add(exit_pos.sub(old_pos).scale(frac));
+                        self.afterimages.push(AfterImage {
+                            pos: p,
+                            facing: self.player_facing,
+                            alpha: 0.72 - frac * 0.25,
+                            color: [48, 212, 255],
+                        });
                     }
-                }
-                if !hits.is_empty() {
-                    self.pending_sfx.push("hit".to_string());
-                    for p in hits {
-                        self.push_text(p.add(Vec2::new(0.0, -14.0)), &format!("{}", tick_dmg.round() as i32), "#44e2ff", false);
+                    for _ in 0..10 {
+                        let frac = self.rng.next_f32();
+                        let p = old_pos.add(exit_pos.sub(old_pos).scale(frac));
+                        self.particles.push(Particle {
+                            pos: p.add(Vec2::new(self.rng.range(-4.0, 4.0), self.rng.range(-4.0, 4.0))),
+                            vel: slash_dir.scale(self.rng.range(45.0, 125.0)),
+                            size: 2.8,
+                            color: if self.rng.next_f32() < 0.35 { [224, 252, 255, 255] } else { [42, 204, 255, 255] },
+                            emissive: true,
+                            life: 0.34,
+                            max_life: 0.34,
+                        });
+                    }
+
+                    self.player_pos = exit_pos;
+                    self.camp_anchor = exit_pos;
+                    self.camp_timer = 0.0;
+                    let face_back = t_pos.sub(exit_pos);
+                    if face_back.norm() > 1e-4 {
+                        self.aim_dir = face_back.normalize();
+                        self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
+                    }
+
+                    // High-impact Water Dragon cleave VFX right across target
+                    self.slashes.push(SlashVfx {
+                        pos: t_pos,
+                        dir: slash_dir,
+                        radius: 36.0 + t_radius * 0.5,
+                        fov_deg: 175.0,
+                        element: 1,
+                        combo_step: ((self.constant_flux_hits % 3) + 1) as u8,
+                        timer: 0.22,
+                        duration: 0.22,
+                    });
+
+                    // Massive escalating damage & posture break on the locked demon!
+                    let d = &mut self.demons[ti];
+                    d.hp -= blitz_dmg;
+                    d.posture = (d.posture - 2.4).max(0.0);
+                    d.posture_regen_delay = 3.2;
+                    d.hurt_flash = 0.14;
+                    d.last_hit_dir = slash_dir;
+                    d.spotted_player = true;
+                    let target_posture_zero = d.posture <= 0.0 && d.hp > 0.0;
+                    let blood_pos = d.pos;
+                    let blood_scale = if d.kind == DEMON_TEONI { 24.0 } else { 18.0 };
+
+                    self.pending_blood.push([
+                        blood_pos.x,
+                        blood_pos.y,
+                        slash_dir.x,
+                        slash_dir.y,
+                        blood_scale,
+                        (self.constant_flux_hits % 4) as f32,
+                    ]);
+                    let txt_ox = self.rng.range(-8.0, 8.0);
+                    self.push_text(
+                        blood_pos.add(Vec2::new(txt_ox, -16.0)),
+                        &format!("{}", blitz_dmg.round() as i32),
+                        "#44e2ff",
+                        true,
+                    );
+                    self.screen_shake = self.screen_shake.max(4.5);
+                    self.pending_sfx.push(if self.constant_flux_hits % 2 == 0 { "water_skill" } else { "slash3" }.to_string());
+                    self.constant_flux_hits += 1;
+
+                    if target_posture_zero {
+                        self.break_enemy_posture(ti);
                     }
                     self.cleanup_dead_demons();
+                    // Clear locked ID ONLY if target is dead/removed, ready to chain on next tick!
+                    if let Some(tid) = self.constant_flux_target_id {
+                        if !self.demons.iter().any(|d| d.id == tid && d.hp > 0.0) {
+                            self.constant_flux_target_id = None;
+                        }
+                    }
                 }
+            }
+
+            if self.constant_flux_timer <= 0.0 {
+                self.constant_flux_target_id = None;
             }
         }
 
@@ -4550,7 +5733,6 @@ impl GameEngine {
                     life: 0.45,
                     max_life: 0.45,
                 });
-                self.push_text(self.player_pos.add(Vec2::new(0.0, -24.0)), "SOLAR BURST!", "#ff9e3b", true);
 
                 let mut hit_pos = Vec::new();
                 for d in &mut self.demons {
@@ -4571,7 +5753,7 @@ impl GameEngine {
                     }
                 }
                 for p in hit_pos {
-                    self.push_text(p.add(Vec2::new(0.0, -14.0)), &format!("{}!", burst_dmg.round() as i32), "#ff9e3b", true);
+                    self.push_text(p.add(Vec2::new(0.0, -14.0)), &format!("{}", burst_dmg.round() as i32), "#ff9e3b", true);
                 }
                 for _ in 0..32 {
                     let a = self.rng.range(0.0, PI * 2.0);
@@ -4597,7 +5779,8 @@ impl GameEngine {
         for p in &mut self.projectiles {
             p.life -= dt;
             p.pos = p.pos.add(p.vel.scale(dt));
-            if is_solid_tiles(tiles_ref, p.pos.x, p.pos.y) {
+            // Water/Fire Breathing slashes fly cleanly over mountain rivers (TILE_WATER) and stop only on solid walls!
+            if is_wall_only_tiles(tiles_ref, p.pos.x, p.pos.y) {
                 p.life = 0.0;
                 continue;
             }
@@ -4696,11 +5879,11 @@ impl GameEngine {
     }
 
     // =========================================================================
-    // AMBIENT SPAWN CAP (1 early / 2 late) & 40s ANTI-CAMPING ESCALATION (Section 6.2)
+    // AMBIENT SPAWN CAP (Disabled >= 06:00) & 30s SILENT NON-INTERACTION ESCALATION (Section 2.4 & 2.5)
     // =========================================================================
     fn update_spawner_and_anti_camp(&mut self, dt: f32) {
-        // Completely disabled during Teoni 1v1 Boss Battle!
-        if self.teoni_spawned && !self.teoni_defeated {
+        // Section 2.4: No new demons can spawn after 06:00 sunrise OR during Teoni 1v1 Boss Battle!
+        if self.game_minutes >= SUNRISE_START_MIN || (self.teoni_spawned && !self.teoni_defeated) {
             self.camp_timer = 0.0;
             return;
         }
@@ -4712,26 +5895,15 @@ impl GameEngine {
                 && d.pos.sub(self.player_pos).norm() <= 280.0
         });
 
-        // Anti-Camping Escalation System (Section 6.2):
-        // Tracks lingering within ~96 px radius ONLY while NOT actively engaged in combat!
-        let dist_from_anchor = self.player_pos.sub(self.camp_anchor).norm();
-        if dist_from_anchor > 96.0 {
-            self.camp_anchor = self.player_pos;
-            self.camp_timer = 0.0;
-        } else if !in_active_combat {
+        // Section 2.5: 30-Second Non-Interaction Escalation (Silent Ambush)
+        // Counts up whenever NOT in active combat AND NOT walking the Stealth Red Thread!
+        // Running in circles in empty forest does NOT reset this timer — only combat interaction resets it!
+        if !in_active_combat && !self.stealth_thread.active {
             self.camp_timer += dt;
-            if self.camp_timer >= 40.0 {
-                // Penalty: demonic scent surges -> spawn 3 aggressive demons EXCEEDING the 2-demon cap!
-                self.camp_timer = 22.0;
+            if self.camp_timer >= 30.0 {
+                // Silent ambush wave: NO audio warning cue, NO floating text warning!
+                self.camp_timer = 0.0;
                 self.anti_camp_waves += 1;
-                self.pending_sfx.push("teoni_roar".to_string());
-                self.screen_shake = self.screen_shake.max(4.5);
-                self.push_text(
-                    self.player_pos.add(Vec2::new(0.0, -28.0)),
-                    "DEMONIC SCENT SURGE!",
-                    "#ff4b69",
-                    true,
-                );
                 let kinds = [DEMON_SWIFT, DEMON_NORMAL, DEMON_BRUTE];
                 for &k in &kinds {
                     self.spawn_demon_around_player(k, PERS_AMBUSHER, true);
@@ -4799,12 +5971,29 @@ impl GameEngine {
     }
 
     fn spawn_demon_at(&mut self, kind: u8, personality: u8, pos: Vec2, patrol_b: Vec2) {
-        let (hp, atk, def, agi, speed, radius, damage, sight_range, sight_fov) = match kind {
-            DEMON_SWIFT => (62.0, 11.0, 7.0, 20.0, 78.0, 7.5, 13.0, 132.0, 88.0),
-            DEMON_BRUTE => (175.0, 18.0, 20.0, 7.0, 44.0, 10.5, 22.0, 112.0, 68.0),
-            DEMON_TEONI => (420.0, 20.0, 22.0, 14.0, 56.0, 15.5, 24.0, 320.0, 140.0),
-            _ => (85.0, 10.0, 10.0, 10.0, 58.0, 8.0, 15.0, 120.0, 78.0),
+        // Section 2.3 & 2.4: Substantially thicker HP + Wide Randomized Spawn Stats (weak individuals to terrifying elites)!
+        let (base_hp, base_atk, base_def, base_agi, base_speed, radius, base_damage, sight_range, sight_fov) = match kind {
+            DEMON_SWIFT => (135.0, 12.0, 8.0, 20.0, 86.0, 7.5, 13.0, 136.0, 88.0),
+            DEMON_BRUTE => (340.0, 18.0, 21.0, 8.0, 50.0, 10.5, 20.0, 116.0, 70.0),
+            // Teoni: higher total HP (760), slightly lowered ATK/damage so mistakes punish hard without cheap one-shots!
+            DEMON_TEONI => (760.0, 17.0, 22.0, 15.0, 60.0, 15.5, 18.0, 320.0, 140.0),
+            _ => (170.0, 11.0, 11.0, 11.0, 64.0, 8.0, 14.0, 124.0, 78.0),
         };
+
+        let (hp, atk, def, agi, speed, damage) = if kind == DEMON_TEONI {
+            (base_hp, base_atk, base_def, base_agi, base_speed, base_damage)
+        } else {
+            // Wide randomized tier roll: 0.65x noticeably weak -> 1.85x terrifying elite (powers purple Threat Aura!)
+            let tier_roll = self.rng.range(0.65, 1.85);
+            let hp_r = base_hp * (tier_roll * self.rng.range(0.88, 1.15));
+            let atk_r = base_atk * (tier_roll * self.rng.range(0.85, 1.15));
+            let def_r = base_def * (tier_roll * self.rng.range(0.85, 1.15));
+            let agi_r = base_agi * (tier_roll * self.rng.range(0.82, 1.18));
+            let spd_r = base_speed * self.rng.range(0.92, 1.14);
+            let dmg_r = base_damage * (0.75 + 0.35 * tier_roll);
+            (hp_r, atk_r, def_r, agi_r, spd_r, dmg_r)
+        };
+
         let initial_dir = patrol_b.sub(pos).normalize();
         let dir = if initial_dir.norm() < 1e-4 {
             Vec2::new(-1.0, 0.0)
@@ -4844,18 +6033,24 @@ impl GameEngine {
             sight_fov,
             ai_state: initial_state,
             state_timer: 0.0,
-            windup_total: 0.4,
+            windup_total: 0.20,
+            attack_is_heavy: false,
+            combo_hits_left: 0,
+            counter_pending: false,
             stun_timer: 0.0,
             posture_regen_delay: 0.0,
             dash_timer: 0.0,
-            dash_cd: 1.5,
+            dash_cd: 1.2,
             dash_dir: dir,
             iframe_timer: 0.0,
             attack_hit_applied: false,
             attack_posture_mult: 1.0,
+            teoni_phase: 1,
             teoni_attack: TEONI_ATK_NONE,
             teoni_flurry_left: 0,
             teoni_next_atk_idx: 0,
+            teoni_cyclone_tick: 0.0,
+            teoni_barrage_left: 0,
             patrol_a: pos,
             patrol_b,
             patrol_to_b: true,
@@ -4866,6 +6061,7 @@ impl GameEngine {
             hurt_flash: 0.0,
             burn_timer: 0.0,
             burn_tick: 0.4,
+            sun_burning: false,
             slow_timer: 0.0,
             lunge_dir: dir,
             last_hit_dir: Vec2::new(1.0, 0.0),
@@ -4877,19 +6073,23 @@ impl GameEngine {
     }
 
     // =========================================================================
-    // 05:00 TEONI BOSS TRIGGER (Section 6.1 — Pure 1v1 Duel Wherever Tanjiro Stands!)
+    // 05:00 TEONI BOSS TRIGGER (Section 2.4 — Pure 1v1 2-Phase Duel!)
     // =========================================================================
     fn spawn_teoni_boss(&mut self) {
         self.teoni_spawned = true;
         self.teoni_defeated = false;
+        self.died_during_boss = false;
         self.boss_banner = 3.4;
         self.camp_timer = 0.0;
         self.stealth_thread.active = false;
+        self.stealth_thread.proximity = 0.0;
         self.lock_on_id = None;
         self.hazards.clear();
 
-        // Pure 1v1 duel: clear minor ambient demons
-        self.demons.clear();
+        // Pure 1v1 duel: clear nearby ambient demons around Tanjiro; distant demons sleep until Teoni falls
+        // so surviving forest demons can visibly burn in post-06:00 sunlight (Section 2.4)!
+        let p_pos = self.player_pos;
+        self.demons.retain(|d| d.pos.sub(p_pos).norm() > 460.0);
 
         // Find unobstructed emergence point ~130 px ahead/around Tanjiro
         let mut spawn_pos = self.player_pos.add(Vec2::new(0.0, -120.0));
@@ -4925,19 +6125,16 @@ impl GameEngine {
             life: 0.55,
             max_life: 0.55,
         });
-        self.push_text(
-            spawn_pos.add(Vec2::new(0.0, -32.0)),
-            "TEONI, THE HAND DEMON!",
-            "#ff4b69",
-            true,
-        );
     }
 
     // =========================================================================
-    // DEMON & TEONI AI UPDATE (Active Logic Buffer + 4 Teoni Attacks + Swift Long Dash)
+    // AGGRESSIVE DEMON AI, ANTI-DASH-SPAM PURSUIT, TEONI 2-PHASE & POST-06:00 SUNLIGHT BURN
     // =========================================================================
     fn update_demons(&mut self, dt: f32) {
         let player_pos = self.player_pos;
+        let player_vel = self.player_vel;
+        let is_sunrise = self.game_minutes >= SUNRISE_START_MIN;
+        let player_spamming_dash = self.player_dash_spam_count >= 2;
         let stealth_active_id = if self.stealth_thread.active {
             Some(self.stealth_thread.demon_id)
         } else {
@@ -4956,13 +6153,19 @@ impl GameEngine {
         let mut new_hazards = Vec::new();
         let mut new_slashes = Vec::new();
         let mut new_afterimages = Vec::new();
+        let mut new_particles = Vec::new();
         let mut new_rings = Vec::new();
         let mut new_sfx = Vec::new();
+        let mut trigger_phase2_shake = false;
 
+        let teoni_duel_active = self.teoni_spawned && !self.teoni_defeated;
         let positions: Vec<(Vec2, bool)> = self
             .demons
             .iter()
             .map(|d| {
+                if teoni_duel_active && d.kind != DEMON_TEONI {
+                    return (d.pos, true); // Pure 1v1: non-boss demons sleep while Teoni duel is active!
+                }
                 let in_buf = d.kind == DEMON_TEONI
                     || (d.pos.x >= buf_min_x
                         && d.pos.x <= buf_max_x
@@ -4993,7 +6196,7 @@ impl GameEngine {
             }
 
             let d = &mut self.demons[i];
-            d.anim_time += dt * 7.5;
+            d.anim_time += dt * 8.2;
             d.hurt_flash = (d.hurt_flash - dt).max(0.0);
             d.alert_timer = (d.alert_timer - dt).max(0.0);
             d.opening_thread_timer = (d.opening_thread_timer - dt).max(0.0);
@@ -5002,6 +6205,60 @@ impl GameEngine {
             d.iframe_timer = (d.iframe_timer - dt).max(0.0);
             d.dash_cd = (d.dash_cd - dt).max(0.0);
             d.posture_regen_delay = (d.posture_regen_delay - dt).max(0.0);
+
+            // Section 2.4: Post-06:00 Sunlight Burn — surviving non-boss demons visibly burn and CANNOT attack!
+            if is_sunrise && d.kind != DEMON_TEONI {
+                d.sun_burning = true;
+                d.ai_state = AI_RECOVER;
+                d.seeing_player = false;
+                d.hp -= 44.0 * dt;
+                d.hurt_flash = 0.08;
+                d.vel = d.vel.scale(0.84);
+                if self.rng.next_f32() < 0.72 {
+                    new_particles.push(Particle {
+                        pos: d.pos.add(Vec2::new(self.rng.range(-8.0, 8.0), self.rng.range(-14.0, 4.0))),
+                        vel: Vec2::new(self.rng.range(-16.0, 16.0), self.rng.range(-52.0, -22.0)),
+                        size: 2.2,
+                        color: if self.rng.next_f32() < 0.55 { [255, 195, 72, 255] } else { [52, 42, 46, 235] },
+                        emissive: true,
+                        life: 0.40,
+                        max_life: 0.40,
+                    });
+                }
+                continue;
+            }
+
+            // Section 2.4: Teoni Phase 2 Enrage Surge at <= 50% HP!
+            if d.kind == DEMON_TEONI && d.teoni_phase == 1 && d.hp > 0.0 && d.hp <= d.max_hp * 0.50 {
+                d.teoni_phase = 2;
+                d.speed = 80.0; // Higher movement speed & relentless Phase 2 aggression!
+                d.state_timer = 0.25;
+                d.ai_state = AI_CHASE;
+                d.teoni_attack = TEONI_ATK_NONE;
+                trigger_phase2_shake = true;
+                new_sfx.push("teoni_roar".to_string());
+                new_rings.push(RingVfx {
+                    pos: d.pos,
+                    radius: 10.0,
+                    max_radius: 120.0,
+                    color: [235, 58, 86, 255],
+                    life: 0.48,
+                    max_life: 0.48,
+                });
+                for _ in 0..24 {
+                    let a = self.rng.range(0.0, PI * 2.0);
+                    let spd = self.rng.range(50.0, 160.0);
+                    new_particles.push(Particle {
+                        pos: d.pos,
+                        vel: Vec2::new(a.cos() * spd, a.sin() * spd),
+                        size: 2.8,
+                        color: [196, 68, 224, 255],
+                        emissive: true,
+                        life: 0.42,
+                        max_life: 0.42,
+                    });
+                }
+            }
 
             // Passive enemy posture recovery ONLY when neutral and unpressured (>2.6s since last hit/parry)
             if matches!(d.ai_state, AI_PATROL | AI_WATCH | AI_CHASE)
@@ -5023,7 +6280,7 @@ impl GameEngine {
                 }
             }
 
-            // Posture Broken Stun (3.0s Execution Window — Section 5.2 & 5.4)
+            // Posture Broken Stun (3.0s Execution Window)
             if d.ai_state == AI_STUNNED {
                 d.stun_timer -= dt;
                 d.opening_thread_timer = d.stun_timer.max(0.0);
@@ -5062,14 +6319,14 @@ impl GameEngine {
             // Personality-specific detection
             if !d.spotted_player && !under_stealth {
                 if d.personality == PERS_AMBUSHER && dist_to_player <= 110.0 {
-                    // Ambusher immediately lunges from shadows with directional `!`!
                     d.spotted_player = true;
                     d.alert_timer = 1.6;
                     d.dir = to_player.normalize();
                     d.lunge_dir = d.dir;
                     d.ai_state = AI_WINDUP;
-                    d.state_timer = 0.34;
-                    d.windup_total = 0.34;
+                    d.attack_is_heavy = false;
+                    d.state_timer = 0.20;
+                    d.windup_total = 0.20;
                     d.attack_hit_applied = false;
                     d.attack_posture_mult = 1.0;
                     newly_spotted += 1;
@@ -5084,7 +6341,7 @@ impl GameEngine {
             if d.spotted_player
                 && d.kind != DEMON_TEONI
                 && !can_see
-                && dist_to_player > d.sight_range * 2.6
+                && dist_to_player > d.sight_range * 2.8
                 && d.ai_state == AI_CHASE
             {
                 d.spotted_player = false;
@@ -5102,29 +6359,46 @@ impl GameEngine {
                     } else {
                         let move_dir = to_wp.normalize();
                         d.dir = move_dir;
-                        desired_vel = move_dir.scale(d.speed * 0.60 * slow_mult);
+                        desired_vel = move_dir.scale(d.speed * 0.62 * slow_mult);
                     }
                 }
                 AI_WATCH => {
-                    // Watcher stands motionless scanning its FOV cone
                     desired_vel = Vec2::new(0.0, 0.0);
                 }
                 AI_DASH => {
-                    // Invulnerable Dash (Swift long-range dash or reactive evade!)
+                    // Invulnerable Dash (Reactive Evade, Swift Flank, or Anti-Dash-Spam Pursuit!)
                     d.dash_timer = (d.dash_timer - dt).max(0.0);
-                    let dash_spd = if d.kind == DEMON_SWIFT { 245.0 } else { 195.0 };
+                    let dash_spd = if d.kind == DEMON_SWIFT { 260.0 } else { 225.0 };
                     desired_vel = d.dash_dir.scale(dash_spd * slow_mult);
                     d.vel = desired_vel;
-                    if self.rng.next_f32() < 0.65 {
+                    if self.rng.next_f32() < 0.68 {
+                        // Section 2.1: Palette-driven dash trail per demon archetype!
                         new_afterimages.push(AfterImage {
                             pos: d.pos,
                             facing: d.facing,
-                            alpha: 0.55,
-                            is_fire: false,
+                            alpha: 0.58,
+                            color: Self::demon_palette_color(d.kind),
                         });
                     }
                     if d.dash_timer <= 0.0 {
-                        d.ai_state = AI_CHASE;
+                        if d.counter_pending {
+                            // Section 2.3: Immediate Counter-Attack right after Reactive Dash!
+                            let cdir = to_player.normalize();
+                            let dir_use = if cdir.norm() > 1e-4 { cdir } else { d.dir };
+                            let multi = self.rng.next_f32() < 0.45;
+                            d.dir = dir_use;
+                            d.lunge_dir = dir_use;
+                            d.counter_pending = false;
+                            d.combo_hits_left = if multi { 2 + (self.rng.next_u64() % 2) as u8 } else { 1 };
+                            d.ai_state = AI_WINDUP;
+                            d.attack_is_heavy = false;
+                            d.state_timer = 0.20;
+                            d.windup_total = 0.20;
+                            d.attack_hit_applied = false;
+                            d.attack_posture_mult = 1.0;
+                        } else {
+                            d.ai_state = AI_CHASE;
+                        }
                     }
                 }
                 AI_CHASE => {
@@ -5135,63 +6409,110 @@ impl GameEngine {
                     desired_vel = chase_dir.scale(d.speed * slow_mult).add(sep);
 
                     if d.kind == DEMON_TEONI {
-                        // Teoni Boss cycles cleanly across ALL 4 lore-accurate unique moves!
+                        // Teoni Boss 2-Phase Kit (Section 2.4): Phase 1 = 4 moves, Phase 2 = 6 moves + relentless cadence!
                         d.state_timer -= dt;
-                        let ready_for_move = d.state_timer <= 0.0;
-                        if ready_for_move {
-                            let choice = d.teoni_next_atk_idx % 4;
+                        if d.state_timer <= 0.0 {
+                            let move_count = if d.teoni_phase >= 2 { 6 } else { 4 };
+                            let choice = d.teoni_next_atk_idx % move_count;
                             d.teoni_next_atk_idx = d.teoni_next_atk_idx.wrapping_add(1);
                             match choice {
-                                0 if dist_to_player <= 78.0 => {
+                                0 if dist_to_player <= 82.0 => {
                                     // 1. Multi-Arm Flurry Barrage (4-hit alternating combo)
                                     d.teoni_attack = TEONI_ATK_FLURRY;
-                                    d.teoni_flurry_left = 4;
+                                    d.teoni_flurry_left = if d.teoni_phase >= 2 { 5 } else { 4 };
                                     d.ai_state = AI_WINDUP;
-                                    d.state_timer = 0.44;
-                                    d.windup_total = 0.44;
+                                    d.attack_is_heavy = false;
+                                    d.state_timer = 0.20;
+                                    d.windup_total = 0.20;
                                     d.lunge_dir = chase_dir;
                                     d.attack_hit_applied = false;
                                     d.attack_posture_mult = 0.9;
                                 }
                                 1 => {
-                                    // 2. Subterranean Extending Arm Grab (long-range dark tremor circles!)
+                                    // 2. Subterranean Extending Arm Grab
                                     d.teoni_attack = TEONI_ATK_BURROW_GRAB;
                                     d.ai_state = AI_WINDUP;
-                                    d.state_timer = 0.52;
-                                    d.windup_total = 0.52;
+                                    d.attack_is_heavy = true;
+                                    d.state_timer = 0.40;
+                                    d.windup_total = 0.40;
                                     d.attack_hit_applied = false;
                                     d.attack_posture_mult = 1.2;
                                 }
-                                2 if dist_to_player <= 90.0 => {
-                                    // 3. Dual-Palm Crushing Slam (high-ATK AoE shockwave!)
+                                2 if dist_to_player <= 92.0 => {
+                                    // 3. Dual-Palm Crushing Slam
                                     d.teoni_attack = TEONI_ATK_CRUSH_SLAM;
                                     d.ai_state = AI_WINDUP;
-                                    d.state_timer = 0.66;
-                                    d.windup_total = 0.66;
+                                    d.attack_is_heavy = true;
+                                    d.state_timer = 0.40;
+                                    d.windup_total = 0.40;
                                     d.attack_hit_applied = false;
-                                    d.attack_posture_mult = 1.8;
+                                    d.attack_posture_mult = 1.6;
                                 }
-                                _ if dist_to_player <= 98.0 => {
-                                    // 4. Sweeping Tentacle-Arm Whip (wide 180-deg sweeping arc!)
+                                3 if dist_to_player <= 98.0 => {
+                                    // 4. Sweeping Tentacle-Arm Whip
                                     d.teoni_attack = TEONI_ATK_WHIP;
                                     d.ai_state = AI_WINDUP;
-                                    d.state_timer = 0.54;
-                                    d.windup_total = 0.54;
+                                    d.attack_is_heavy = true;
+                                    d.state_timer = 0.40;
+                                    d.windup_total = 0.40;
                                     d.lunge_dir = chase_dir;
                                     d.attack_hit_applied = false;
                                     d.attack_posture_mult = 1.3;
                                 }
-                                _ => {
-                                    // Too far for melee -> launch Subterranean Extending Arm Grab!
-                                    d.teoni_attack = TEONI_ATK_BURROW_GRAB;
+                                4 => {
+                                    // Phase 2 Unique #1: Rapid Ground-Eruption Arm Barrage tracking Tanjiro's path!
+                                    d.teoni_attack = TEONI_ATK_ERUPT_BARRAGE;
+                                    d.teoni_barrage_left = 5;
                                     d.ai_state = AI_WINDUP;
-                                    d.state_timer = 0.52;
-                                    d.windup_total = 0.52;
+                                    d.attack_is_heavy = true;
+                                    d.state_timer = 0.40;
+                                    d.windup_total = 0.40;
+                                    d.attack_hit_applied = false;
+                                    d.attack_posture_mult = 1.25;
+                                }
+                                5 if dist_to_player <= 115.0 => {
+                                    // Phase 2 Unique #2: Spinning Multi-Arm Cyclone!
+                                    d.teoni_attack = TEONI_ATK_CYCLONE;
+                                    d.teoni_cyclone_tick = 0.0;
+                                    d.ai_state = AI_WINDUP;
+                                    d.attack_is_heavy = true;
+                                    d.state_timer = 0.40;
+                                    d.windup_total = 0.40;
+                                    d.lunge_dir = chase_dir;
+                                    d.attack_hit_applied = false;
+                                    d.attack_posture_mult = 1.15;
+                                }
+                                _ => {
+                                    // Too far for melee -> Phase 2 launches Erupt Barrage, Phase 1 launches Burrow Grab!
+                                    d.teoni_attack = if d.teoni_phase >= 2 {
+                                        d.teoni_barrage_left = 5;
+                                        TEONI_ATK_ERUPT_BARRAGE
+                                    } else {
+                                        TEONI_ATK_BURROW_GRAB
+                                    };
+                                    d.ai_state = AI_WINDUP;
+                                    d.attack_is_heavy = true;
+                                    d.state_timer = 0.40;
+                                    d.windup_total = 0.40;
                                     d.attack_hit_applied = false;
                                     d.attack_posture_mult = 1.2;
                                 }
                             }
                         }
+                    } else if player_spamming_dash
+                        && d.spotted_player
+                        && d.dash_cd <= 0.0
+                        && dist_to_player > 48.0
+                        && dist_to_player < 230.0
+                    {
+                        // Section 2.3: Anti-Dash-Spam Pursuit — engaged demon dashes directly after kiting player!
+                        d.ai_state = AI_DASH;
+                        d.dash_dir = chase_dir;
+                        d.dash_timer = 0.28;
+                        d.iframe_timer = 0.30;
+                        d.dash_cd = 1.6;
+                        d.counter_pending = true;
+                        new_sfx.push("dodge".to_string());
                     } else if d.kind == DEMON_SWIFT && d.dash_cd <= 0.0 && dist_to_player > 72.0 && dist_to_player < 165.0 {
                         // Swift Demon signature long-range invulnerable flanking dash!
                         let side = Vec2::new(-chase_dir.y, chase_dir.x);
@@ -5201,28 +6522,35 @@ impl GameEngine {
                             .normalize();
                         d.ai_state = AI_DASH;
                         d.dash_dir = flank;
-                        d.dash_timer = 0.34;
-                        d.iframe_timer = 0.36;
-                        d.dash_cd = 3.2;
+                        d.dash_timer = 0.30;
+                        d.iframe_timer = 0.32;
+                        d.dash_cd = 2.4;
                         new_sfx.push("dodge".to_string());
                     } else {
                         let lunge_trigger = match d.kind {
-                            DEMON_SWIFT => 66.0,
-                            DEMON_BRUTE => 52.0,
-                            _ => 52.0,
+                            DEMON_SWIFT => 62.0,
+                            DEMON_BRUTE => 48.0,
+                            _ => 48.0,
                         };
                         if dist_to_player <= lunge_trigger {
-                            d.ai_state = AI_WINDUP;
-                            let wu = match d.kind {
-                                DEMON_SWIFT => 0.36,
-                                DEMON_BRUTE => 0.62,
-                                _ => 0.44,
+                            // Section 2.3 Dual Attack Types:
+                            // Normal Attack (1.0x DMG): 0.20s startup + pinpoint RED eye glint!
+                            // Heavy Attack (1.5x DMG): 0.40s startup + pinpoint ORANGE eye glint!
+                            let heavy_chance = match d.kind {
+                                DEMON_BRUTE => 0.55,
+                                DEMON_SWIFT => 0.22,
+                                _ => 0.32,
                             };
+                            let is_heavy = self.rng.next_f32() < heavy_chance;
+                            let wu = if is_heavy { 0.40 } else { 0.20 };
+                            d.ai_state = AI_WINDUP;
+                            d.attack_is_heavy = is_heavy;
+                            d.combo_hits_left = 1;
                             d.state_timer = wu;
                             d.windup_total = wu;
                             d.lunge_dir = chase_dir;
                             d.attack_hit_applied = false;
-                            d.attack_posture_mult = if d.kind == DEMON_BRUTE { 1.5 } else { 1.0 };
+                            d.attack_posture_mult = if is_heavy { 1.5 } else { 1.0 };
                         }
                     }
                 }
@@ -5233,7 +6561,6 @@ impl GameEngine {
                         if d.kind == DEMON_TEONI {
                             match d.teoni_attack {
                                 TEONI_ATK_BURROW_GRAB => {
-                                    // Spawn 3 telegraphed Subterranean Arm Grab circles around Tanjiro!
                                     for k in 0..3 {
                                         let off = if k == 0 {
                                             Vec2::new(0.0, 0.0)
@@ -5247,8 +6574,8 @@ impl GameEngine {
                                             x: hx,
                                             y: hy,
                                             radius: 25.0,
-                                            timer: 0.72 + k as f32 * 0.16,
-                                            max_timer: 0.72 + k as f32 * 0.16,
+                                            timer: 0.65 + k as f32 * 0.14,
+                                            max_timer: 0.65 + k as f32 * 0.14,
                                             erupted_timer: 0.0,
                                             damage: d.damage * 1.1,
                                             posture_mult: 1.35,
@@ -5258,11 +6585,47 @@ impl GameEngine {
                                         });
                                     }
                                     new_sfx.push("teoni_roar".to_string());
-                                    d.ai_state = AI_RECOVER;
-                                    d.state_timer = 1.15;
+                                    d.ai_state = AI_CHASE;
+                                    d.state_timer = if d.teoni_phase >= 2 { 0.42 } else { 0.72 };
+                                }
+                                TEONI_ATK_ERUPT_BARRAGE => {
+                                    // Phase 2: 5 rapid tracking ground-eruption arm pillars along Tanjiro's path!
+                                    let lead_step = if player_vel.norm() > 15.0 {
+                                        player_vel.normalize().scale(16.0)
+                                    } else {
+                                        Vec2::new(0.0, 0.0)
+                                    };
+                                    for k in 0..5 {
+                                        let kf = k as f32;
+                                        let jitter = Vec2::new(self.rng.range(-10.0, 10.0), self.rng.range(-10.0, 10.0));
+                                        let pred = player_pos.add(lead_step.scale(kf)).add(jitter);
+                                        new_hazards.push(HazardZone {
+                                            x: pred.x.clamp(48.0, WORLD_W - 48.0),
+                                            y: pred.y.clamp(48.0, WORLD_H - 48.0),
+                                            radius: 24.0,
+                                            timer: 0.42 + kf * 0.16,
+                                            max_timer: 0.42 + kf * 0.16,
+                                            erupted_timer: 0.0,
+                                            damage: d.damage * 1.15,
+                                            posture_mult: 1.3,
+                                            kind: 0,
+                                            source_demon_id: d.id,
+                                            resolved: false,
+                                        });
+                                    }
+                                    new_sfx.push("teoni_roar".to_string());
+                                    d.ai_state = AI_CHASE;
+                                    d.state_timer = 0.55;
+                                }
+                                TEONI_ATK_CYCLONE => {
+                                    // Phase 2: Spinning Multi-Arm Cyclone — enters spinning lunge chasing Tanjiro!
+                                    d.ai_state = AI_LUNGE;
+                                    d.state_timer = 0.92;
+                                    d.teoni_cyclone_tick = 0.0;
+                                    d.attack_hit_applied = false;
+                                    new_sfx.push("teoni_roar".to_string());
                                 }
                                 TEONI_ATK_CRUSH_SLAM => {
-                                    // Immediate Dual-Palm Crushing Slam AoE shockwave!
                                     new_hazards.push(HazardZone {
                                         x: d.pos.x,
                                         y: d.pos.y,
@@ -5271,123 +6634,177 @@ impl GameEngine {
                                         max_timer: 0.02,
                                         erupted_timer: 0.0,
                                         damage: d.damage * 1.35,
-                                        posture_mult: 1.85,
+                                        posture_mult: 1.75,
                                         kind: 1,
                                         source_demon_id: d.id,
                                         resolved: false,
                                     });
-                                    d.ai_state = AI_RECOVER;
-                                    d.state_timer = 1.35;
+                                    d.ai_state = AI_CHASE;
+                                    d.state_timer = if d.teoni_phase >= 2 { 0.48 } else { 0.80 };
                                 }
                                 TEONI_ATK_WHIP => {
-                                    // Wide 180-degree Sweeping Tentacle-Arm Whip evaluated via trainer_can_see!
                                     let whip_dir = d.lunge_dir.normalize();
                                     new_slashes.push(SlashVfx {
                                         pos: d.pos,
                                         dir: whip_dir,
-                                        radius: 88.0,
+                                        radius: 82.0,
                                         fov_deg: 180.0,
                                         combo_step: 3,
                                         element: 4,
-                                        timer: 0.24,
-                                        duration: 0.24,
+                                        timer: 0.22,
+                                        duration: 0.22,
                                     });
                                     new_sfx.push("heavy_slash".to_string());
-                                    if trainer_can_see(d.pos, whip_dir, player_pos, 88.0, 180.0) {
+                                    if trainer_can_see(d.pos, whip_dir, player_pos, 82.0, 180.0) {
                                         let kb = player_pos.sub(d.pos).normalize();
                                         pending_hits.push((i, d.atk, d.damage * 1.15, 1.35, kb));
                                     }
-                                    d.ai_state = AI_RECOVER;
-                                    d.state_timer = 1.15;
+                                    d.ai_state = AI_CHASE;
+                                    d.state_timer = if d.teoni_phase >= 2 { 0.42 } else { 0.72 };
                                 }
                                 _ => {
-                                    // TEONI_ATK_FLURRY: 4-hit rapid alternating lunge strikes!
+                                    // TEONI_ATK_FLURRY: rapid alternating claw/arm strikes!
                                     d.ai_state = AI_LUNGE;
-                                    d.state_timer = 0.16;
-                                    d.vel = d.lunge_dir.scale(175.0 * slow_mult);
+                                    d.state_timer = 0.14;
+                                    d.vel = d.lunge_dir.scale(185.0 * slow_mult);
                                     d.attack_hit_applied = false;
                                     new_slashes.push(SlashVfx {
                                         pos: d.pos,
                                         dir: d.lunge_dir,
-                                        radius: 56.0,
-                                        fov_deg: 105.0,
+                                        radius: 44.0,
+                                        fov_deg: 98.0,
                                         combo_step: (d.teoni_flurry_left % 2) + 1,
-                                        element: 4,
-                                        timer: 0.16,
-                                        duration: 0.16,
+                                        element: 5,
+                                        timer: 0.15,
+                                        duration: 0.15,
                                     });
                                     new_sfx.push("slash2".to_string());
                                 }
                             }
                         } else {
-                            // Standard / Swift / Brute melee lunge
+                            // Standard / Swift / Brute melee strike with compact jagged AoE claw-slash arc (Section 2.3)!
                             d.ai_state = AI_LUNGE;
-                            d.state_timer = match d.kind {
-                                DEMON_SWIFT => 0.24,
-                                DEMON_BRUTE => 0.20,
-                                _ => 0.22,
-                            };
+                            d.state_timer = 0.15;
                             let lunge_spd = match d.kind {
-                                DEMON_SWIFT => 215.0,
-                                DEMON_BRUTE => 150.0,
-                                _ => 170.0,
+                                DEMON_SWIFT => 225.0,
+                                DEMON_BRUTE => 165.0,
+                                _ => 185.0,
                             };
                             d.vel = d.lunge_dir.scale(lunge_spd * slow_mult);
                             d.attack_hit_applied = false;
-                            if d.kind == DEMON_BRUTE {
-                                new_rings.push(RingVfx {
-                                    pos: d.pos.add(d.lunge_dir.scale(14.0)),
-                                    radius: 4.0,
-                                    max_radius: 32.0,
-                                    color: [220, 75, 92, 220],
-                                    life: 0.22,
-                                    max_life: 0.22,
-                                });
-                            }
+
+                            let claw_radius = if d.kind == DEMON_BRUTE {
+                                32.0
+                            } else if d.attack_is_heavy {
+                                30.0
+                            } else {
+                                25.0
+                            };
+                            new_slashes.push(SlashVfx {
+                                pos: d.pos,
+                                dir: d.lunge_dir,
+                                radius: claw_radius,
+                                fov_deg: if d.attack_is_heavy { 104.0 } else { 86.0 },
+                                combo_step: if d.attack_is_heavy { 3 } else { 1 },
+                                element: if d.attack_is_heavy { 6 } else { 5 }, // Jagged demon claw VFX!
+                                timer: 0.16,
+                                duration: 0.16,
+                            });
+                            new_sfx.push(if d.attack_is_heavy { "heavy_slash" } else { "slash1" }.to_string());
                         }
                     }
                 }
                 AI_LUNGE => {
                     d.state_timer -= dt;
-                    desired_vel = d.vel;
-                    let hit_reach = if d.kind == DEMON_TEONI {
-                        d.radius + 32.0
-                    } else {
-                        d.radius + 11.0
-                    };
-                    if !d.attack_hit_applied && d.pos.sub(player_pos).norm() <= hit_reach {
-                        d.attack_hit_applied = true;
-                        let kb = player_pos.sub(d.pos).normalize();
-                        pending_hits.push((i, d.atk, d.damage, d.attack_posture_mult, kb));
-                    }
-                    if d.state_timer <= 0.0 {
-                        if d.kind == DEMON_TEONI && d.teoni_attack == TEONI_ATK_FLURRY && d.teoni_flurry_left > 1 {
-                            d.teoni_flurry_left -= 1;
-                            d.ai_state = AI_WINDUP;
-                            d.state_timer = 0.28; // Rhythmic multi-parry beat!
-                            d.windup_total = 0.28;
-                            d.lunge_dir = player_pos.sub(d.pos).normalize();
-                            d.attack_hit_applied = false;
-                        } else {
-                            d.ai_state = AI_RECOVER;
+                    if d.kind == DEMON_TEONI && d.teoni_attack == TEONI_ATK_CYCLONE {
+                        // Phase 2 Spinning Multi-Arm Cyclone: chases Tanjiro while emitting 360-deg strikes every 0.24s!
+                        let cdir = to_player.normalize();
+                        desired_vel = cdir.scale(105.0 * slow_mult);
+                        d.vel = desired_vel;
+                        d.teoni_cyclone_tick -= dt;
+                        if d.teoni_cyclone_tick <= 0.0 {
+                            d.teoni_cyclone_tick = 0.24;
+                            let spin_ang = self.elapsed * 14.0;
+                            let spin_dir = Vec2::new(spin_ang.cos(), spin_ang.sin());
+                            new_slashes.push(SlashVfx {
+                                pos: d.pos,
+                                dir: spin_dir,
+                                radius: 58.0,
+                                fov_deg: 360.0,
+                                combo_step: 3,
+                                element: 6,
+                                timer: 0.18,
+                                duration: 0.18,
+                            });
+                            new_sfx.push("slash3".to_string());
+                            if dist_to_player <= 62.0 {
+                                let kb = player_pos.sub(d.pos).normalize();
+                                pending_hits.push((i, d.atk, d.damage * 0.85, 1.1, kb));
+                            }
+                        }
+                        if d.state_timer <= 0.0 {
+                            d.ai_state = AI_CHASE;
                             d.teoni_attack = TEONI_ATK_NONE;
-                            d.state_timer = match d.kind {
-                                DEMON_TEONI => 1.05,
-                                DEMON_BRUTE => 1.45,
-                                DEMON_SWIFT => 0.95,
-                                _ => 1.15,
-                            };
+                            d.state_timer = 0.45;
+                        }
+                    } else {
+                        desired_vel = d.vel;
+                        let hit_reach = if d.kind == DEMON_TEONI {
+                            d.radius + 30.0
+                        } else if d.attack_is_heavy {
+                            d.radius + 20.0
+                        } else {
+                            d.radius + 15.0
+                        };
+                        if !d.attack_hit_applied && d.pos.sub(player_pos).norm() <= hit_reach {
+                            d.attack_hit_applied = true;
+                            let kb = player_pos.sub(d.pos).normalize();
+                            // Section 2.3: Normal = 1.0x DMG, Heavy = 1.5x DMG!
+                            let strike_dmg = if d.attack_is_heavy { d.damage * 1.5 } else { d.damage };
+                            pending_hits.push((i, d.atk, strike_dmg, d.attack_posture_mult, kb));
+                        }
+                        if d.state_timer <= 0.0 {
+                            if d.kind == DEMON_TEONI && d.teoni_attack == TEONI_ATK_FLURRY && d.teoni_flurry_left > 1 {
+                                d.teoni_flurry_left -= 1;
+                                d.ai_state = AI_WINDUP;
+                                d.attack_is_heavy = false;
+                                d.state_timer = 0.20;
+                                d.windup_total = 0.20;
+                                d.lunge_dir = player_pos.sub(d.pos).normalize();
+                                d.attack_hit_applied = false;
+                            } else if d.kind != DEMON_TEONI && d.combo_hits_left > 1 {
+                                // Rapid multi-hit counter chain (Section 2.3)!
+                                d.combo_hits_left -= 1;
+                                d.ai_state = AI_WINDUP;
+                                d.attack_is_heavy = false;
+                                d.state_timer = 0.20;
+                                d.windup_total = 0.20;
+                                d.lunge_dir = player_pos.sub(d.pos).normalize();
+                                d.attack_hit_applied = false;
+                                d.attack_posture_mult = 1.0;
+                            } else {
+                                // Section 2.3 Relentless Aggression: ZERO long idle pauses! Immediate pivot back into pressure!
+                                d.ai_state = AI_RECOVER;
+                                d.teoni_attack = TEONI_ATK_NONE;
+                                d.combo_hits_left = 0;
+                                d.state_timer = match d.kind {
+                                    DEMON_TEONI => if d.teoni_phase >= 2 { 0.16 } else { 0.28 },
+                                    DEMON_BRUTE => 0.14,
+                                    DEMON_SWIFT => 0.08,
+                                    _ => 0.10,
+                                };
+                            }
                         }
                     }
                 }
                 _ => {
-                    // AI_RECOVER
+                    // Ultra-brief AI_RECOVER pivot (0.08-0.16s) -> immediately back to relentless AI_CHASE!
                     d.state_timer -= dt;
-                    desired_vel = sep.scale(0.35);
+                    desired_vel = to_player.normalize().scale(d.speed * 0.45 * slow_mult).add(sep.scale(0.35));
                     if d.state_timer <= 0.0 {
                         d.ai_state = AI_CHASE;
                         if d.kind == DEMON_TEONI {
-                            d.state_timer = 0.85; // Cooldown before next boss pattern
+                            d.state_timer = if d.teoni_phase >= 2 { 0.30 } else { 0.55 };
                         }
                     }
                 }
@@ -5396,7 +6813,7 @@ impl GameEngine {
             let blend = if d.ai_state == AI_LUNGE || d.ai_state == AI_DASH {
                 0.0
             } else {
-                (8.0 * dt).min(1.0)
+                (10.0 * dt).min(1.0)
             };
             d.vel = d.vel.add(desired_vel.sub(d.vel).scale(blend));
 
@@ -5419,9 +6836,15 @@ impl GameEngine {
             d.facing = Self::vec_to_facing(d.dir, d.facing);
         }
 
+        if trigger_phase2_shake {
+            self.screen_shake = self.screen_shake.max(8.0);
+            self.hit_flash = self.hit_flash.max(0.22);
+        }
+
         self.hazards.extend(new_hazards);
         self.slashes.extend(new_slashes);
         self.afterimages.extend(new_afterimages);
+        self.particles.extend(new_particles);
         self.rings.extend(new_rings);
         self.pending_sfx.extend(new_sfx);
 
@@ -5435,7 +6858,7 @@ impl GameEngine {
             self.push_text(pos.add(Vec2::new(0.0, -14.0)), &format!("{dmg}"), "#ff9e3b", false);
         }
 
-        // Resolve all incoming enemy hits through Perfect Parry / Block / Direct Hit pipeline!
+        // Resolve all incoming enemy hits through Directional Parry / Block / Direct Hit pipeline!
         for (idx, atk, dmg, posture_mult, kb) in pending_hits {
             self.resolve_enemy_hit_on_player(Some(idx), atk, dmg, posture_mult, kb);
         }
@@ -5460,27 +6883,24 @@ impl GameEngine {
             }
             if self.stealth_thread.active && self.stealth_thread.demon_id == id {
                 self.stealth_thread.active = false;
+                self.stealth_thread.proximity = 0.0;
             }
             self.demons_slain += 1;
             self.run_kills += 1;
+            self.camp_timer = 0.0;
 
             if kind == DEMON_TEONI {
                 self.teoni_defeated = true;
                 self.hazards.clear();
                 self.pending_sfx.push("dawn_victory".to_string());
-                self.push_text(
-                    pos.add(Vec2::new(0.0, -30.0)),
-                    "TEONI VANQUISHED! DAWN BREAKS!",
-                    "#e8c374",
-                    true,
-                );
             }
 
+            // Section 2.2: ULT fills EXCLUSIVELY from killing enemies (smaller, deliberate increment per kill!)
             self.add_ult(match kind {
-                DEMON_TEONI => 50.0,
-                DEMON_BRUTE => 12.0,
-                DEMON_SWIFT => 6.0,
-                _ => 5.0,
+                DEMON_TEONI => 25.0,
+                DEMON_BRUTE => 7.5,
+                DEMON_SWIFT => 4.5,
+                _ => 3.5,
             });
             let exp_val = match kind {
                 DEMON_TEONI => 220,
@@ -5495,48 +6915,66 @@ impl GameEngine {
                 age: 0.0,
             });
 
-            // Directional blood splatter cluster (persists 10 full minutes in WebGL2 1024-slot ring buffer!)
+            // Section 2.5: Wider, heavier demon blood splatters persisting 10 full minutes in WebGL2 ring buffer!
             let dir = if hit_dir.norm() > 1e-4 {
                 hit_dir.normalize()
             } else {
                 self.aim_dir.normalize()
             };
             let splatter_count = match kind {
-                DEMON_TEONI => 14,
-                DEMON_BRUTE => 8,
-                _ => 5,
+                DEMON_TEONI => 20,
+                DEMON_BRUTE => 14,
+                _ => 10,
             };
             for i in 0..splatter_count {
-                let spread = self.rng.range(-0.55, 0.55);
+                let spread = self.rng.range(-0.68, 0.68);
                 let ang = dir.y.atan2(dir.x) + spread;
                 let s_dir = Vec2::new(ang.cos(), ang.sin());
-                let dist = if i == 0 {
-                    self.rng.range(0.0, 4.0)
+                let dist = if i < 3 {
+                    self.rng.range(0.0, 6.0)
                 } else {
-                    self.rng.range(4.0, 26.0)
+                    self.rng.range(5.0, 36.0)
                 };
                 let bpos = pos.add(s_dir.scale(dist));
-                let scale = if i == 0 {
-                    self.rng.range(14.0, 22.0)
+                let scale = if i < 3 {
+                    self.rng.range(20.0, 30.0)
                 } else {
-                    self.rng.range(6.0, 14.0)
+                    self.rng.range(11.0, 21.0)
                 };
                 let variant = (self.rng.next_u64() % 4) as f32;
                 self.pending_blood
                     .push([bpos.x, bpos.y, s_dir.x, s_dir.y, scale, variant]);
             }
 
-            for _ in 0..12 {
+            // Section 2.5: Particle Disintegration — slain demons shatter & dissolve into dark ash + drifting embers!
+            let ash_count = match kind {
+                DEMON_TEONI => 64,
+                DEMON_BRUTE => 48,
+                _ => 36,
+            };
+            let spread_r = if kind == DEMON_TEONI { 18.0 } else { 10.0 };
+            for k in 0..ash_count {
                 let a = self.rng.range(0.0, PI * 2.0);
-                let spd = self.rng.range(18.0, 85.0);
+                let spd = self.rng.range(12.0, 72.0);
+                let is_ember = k % 4 == 0;
+                let col = if is_ember {
+                    [235, 110, 52, 245]
+                } else if k % 3 == 0 {
+                    [62, 52, 68, 245]
+                } else {
+                    [26, 22, 28, 240]
+                };
                 self.particles.push(Particle {
-                    pos,
-                    vel: Vec2::new(a.cos() * spd, a.sin() * spd - 20.0),
-                    size: 2.2,
-                    color: [185, 36, 52, 240],
-                    emissive: false,
-                    life: 0.45,
-                    max_life: 0.45,
+                    pos: pos.add(Vec2::new(
+                        self.rng.range(-spread_r, spread_r),
+                        self.rng.range(-spread_r * 1.4, spread_r * 0.4),
+                    )),
+                    vel: Vec2::new(a.cos() * spd, a.sin() * spd - self.rng.range(22.0, 56.0)),
+                    size: if is_ember { 2.0 } else { self.rng.range(2.0, 3.4) },
+                    color: col,
+                    emissive: is_ember,
+                    life: self.rng.range(0.55, 1.05),
+                    max_life: 1.05,
                 });
             }
         }
@@ -5586,12 +7024,6 @@ impl GameEngine {
                     life: 0.45,
                     max_life: 0.45,
                 });
-                self.push_text(
-                    self.player_pos.add(Vec2::new(0.0, -28.0)),
-                    &format!("LEVEL UP! LV.{}", self.player_level),
-                    "#e8c374",
-                    true,
-                );
             }
         }
     }
@@ -5669,16 +7101,22 @@ impl GameEngine {
     }
 
     fn update_camera(&mut self, dt: f32) {
-        let focus = if self.cinematic_timer > 0.0 || self.struggle.active {
+        // Section 4.1: ZERO mouse camera shifting (prevents motion sickness & allows cursor over Tanjiro's center!)
+        // Camera tracks Tanjiro smoothly and ONLY zooms/shifts during executions, struggle, and stealth thread.
+        let focus = if self.exec_state.stage != EXEC_NONE
+            || self.cinematic_timer > 0.0
+            || self.struggle.active
+            || (self.stealth_thread.active && self.stealth_thread.proximity > 0.05)
+        {
             self.cam_focus
         } else {
-            self.player_pos.add(self.aim_dir.scale(18.0))
+            self.player_pos
         };
         let target = Vec2::new(
             (focus.x - VIEW_W * 0.5).clamp(0.0, WORLD_W - VIEW_W),
             (focus.y - VIEW_H * 0.5).clamp(0.0, WORLD_H - VIEW_H),
         );
-        let smooth = (9.5 * dt).min(1.0);
+        let smooth = (11.0 * dt).min(1.0);
         self.cam_pos = self.cam_pos.add(target.sub(self.cam_pos).scale(smooth));
     }
 }

@@ -1,5 +1,6 @@
-// English Dialogue Engine with Typewriter Effect, 1-Click Finish / 2nd-Click Advance,
-// Hold-Click Skip (0.6s radial progress ring), Auto-Next Toggle (1.8s), and Emotion Portrait Swapping.
+// Clean Cinematic English Dialogue Engine (Update 3 — Section 4.5)
+// Typewriter effect, 1-Click Finish / 2nd-Click Advance, Hold-Click Skip (clean progress bar ONLY),
+// Emotion Portrait Swapping, zero Auto-Next, zero n/n counter, zero helper text clutter.
 
 export const DIALOGUE_SCRIPTS = {
   opening: [
@@ -66,7 +67,6 @@ export const DIALOGUE_SCRIPTS = {
 
 const CHARS_PER_SEC = 42;
 const HOLD_SKIP_SEC = 0.60;
-const AUTO_NEXT_DELAY_SEC = 1.80;
 
 export class DialogueEngine {
   constructor(assets, sound, callbacks = {}) {
@@ -80,10 +80,8 @@ export class DialogueEngine {
     this.lineIndex = 0;
     this.charFloat = 0;
     this.lineFinished = false;
-    this.autoNext = false;
-    this.autoTimer = 0;
 
-    // Hold-click (>= 0.6s) skip tracking
+    // Hold-click (>= 0.6s) skip tracking (clean progress bar ONLY — no text label!)
     this.holding = false;
     this.holdTime = 0;
     this.holdTriggeredSkip = false;
@@ -91,7 +89,6 @@ export class DialogueEngine {
     this.rafId = null;
     this.lastTs = 0;
 
-    // DOM references bound in mount()
     this.el = {};
   }
 
@@ -100,7 +97,6 @@ export class DialogueEngine {
 
     const onDown = (e) => {
       if (!this.active) return;
-      if (e.target && e.target.closest && e.target.closest('#dlg-btn-auto')) return;
       if (e.button !== undefined && e.button !== 0) return;
       e.preventDefault();
       e.stopPropagation();
@@ -118,14 +114,6 @@ export class DialogueEngine {
     this.el.box.addEventListener('mousedown', onDown);
     this.el.backdrop.addEventListener('mousedown', onDown);
     window.addEventListener('mouseup', onUp);
-
-    this.el.btnAuto.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.autoNext = !this.autoNext;
-      this.autoTimer = 0;
-      this.sound.play('ui_focus');
-      this.syncAutoButton();
-    });
 
     window.addEventListener('keydown', (e) => {
       if (!this.active) return;
@@ -148,8 +136,6 @@ export class DialogueEngine {
         if (this.holding) this.endHoldAndTap();
       }
     }, true);
-
-    this.syncAutoButton();
   }
 
   start(scriptKeyOrLines, onDone = null) {
@@ -179,22 +165,23 @@ export class DialogueEngine {
     this.lineIndex = idx;
     this.charFloat = 0;
     this.lineFinished = false;
-    this.autoTimer = 0;
     this.lastBlipChar = -1;
 
     const line = this.lines[idx];
     this.el.speaker.textContent = (line.speakerName || line.speaker).toUpperCase();
-    this.el.speaker.style.color = line.speaker === 'teoni' ? '#ff5470' : '#e8c374';
-    this.el.emotionTag.textContent = line.emotion.toUpperCase();
+    this.el.speaker.style.color = line.speaker === 'teoni' ? '#ff5470' : '#ffffff';
+    if (this.el.emotionTag) {
+      this.el.emotionTag.textContent = line.emotion.toUpperCase();
+    }
     this.el.text.textContent = '';
-    this.el.counter.textContent = `${idx + 1} / ${this.lines.length}`;
-    this.el.nextHint.classList.add('hidden');
+    if (this.el.nextHint) {
+      this.el.nextHint.classList.add('hidden');
+    }
 
-    // Emotion Portrait Swapping (loads assets/portraits/<speaker>/<emotion>.png or programmatic pixel fallback)
     const url = this.assets.getPortraitUrl(line.speaker, line.emotion);
     this.el.portrait.src = url;
     this.el.portrait.alt = `${line.speakerName || line.speaker} (${line.emotion})`;
-    this.updateHoldRing(0);
+    this.updateSkipProgress(0);
   }
 
   startHold() {
@@ -207,17 +194,16 @@ export class DialogueEngine {
     const skipped = this.holdTriggeredSkip;
     this.holding = false;
     this.holdTime = 0;
-    this.updateHoldRing(0);
+    this.updateSkipProgress(0);
     if (skipped) return;
 
-    // 1st Click finishes typewriter immediately; 2nd Click advances to next line!
+    // 1st Click finishes typewriter immediately; 2nd Click advances to next line
     if (!this.lineFinished) {
       const fullText = this.lines[this.lineIndex].text;
       this.charFloat = fullText.length;
       this.el.text.textContent = fullText;
       this.lineFinished = true;
-      this.autoTimer = 0;
-      this.el.nextHint.classList.remove('hidden');
+      if (this.el.nextHint) this.el.nextHint.classList.remove('hidden');
       this.sound.play('ui_focus');
     } else {
       this.advanceLine();
@@ -244,7 +230,7 @@ export class DialogueEngine {
     this.holding = false;
     this.holdTime = 0;
     this.stopLoop();
-    this.updateHoldRing(0);
+    this.updateSkipProgress(0);
     this.el.backdrop.classList.add('hidden');
     const cb = this.onDoneOnce;
     this.onDoneOnce = null;
@@ -252,18 +238,11 @@ export class DialogueEngine {
     if (cb) cb();
   }
 
-  syncAutoButton() {
-    if (!this.el.btnAuto) return;
-    this.el.btnAuto.classList.toggle('active', this.autoNext);
-    this.el.btnAuto.textContent = this.autoNext ? 'AUTO: ON' : 'AUTO: OFF';
-  }
-
-  updateHoldRing(ratio) {
-    if (!this.el.holdRing || !this.el.holdWrap) return;
+  updateSkipProgress(ratio) {
+    if (!this.el.skipBar || !this.el.skipFill) return;
     const clamped = Math.max(0, Math.min(1, ratio));
-    this.el.holdWrap.classList.toggle('active', clamped > 0.04);
-    const circumference = 56.55; // 2 * PI * 9
-    this.el.holdRing.style.strokeDashoffset = `${(circumference * (1 - clamped)).toFixed(2)}`;
+    this.el.skipBar.classList.toggle('active', clamped > 0.03);
+    this.el.skipFill.style.width = `${(clamped * 100).toFixed(1)}%`;
   }
 
   startLoop() {
@@ -287,11 +266,10 @@ export class DialogueEngine {
   }
 
   update(dt) {
-    // Hold-Click (>= 0.6s) skip progress ring
     if (this.holding) {
       this.holdTime += dt;
       const ratio = this.holdTime / HOLD_SKIP_SEC;
-      this.updateHoldRing(ratio);
+      this.updateSkipProgress(ratio);
       if (this.holdTime >= HOLD_SKIP_SEC) {
         this.holdTriggeredSkip = true;
         this.skipAll();
@@ -299,7 +277,6 @@ export class DialogueEngine {
       }
     }
 
-    // Typewriter progression
     const fullText = this.lines[this.lineIndex].text;
     if (!this.lineFinished) {
       this.charFloat = Math.min(fullText.length, this.charFloat + CHARS_PER_SEC * dt);
@@ -313,14 +290,7 @@ export class DialogueEngine {
       }
       if (count >= fullText.length) {
         this.lineFinished = true;
-        this.autoTimer = 0;
-        this.el.nextHint.classList.remove('hidden');
-      }
-    } else if (this.autoNext && !this.holding) {
-      // Auto-Next advances cleanly ~1.8s after line finishes typing
-      this.autoTimer += dt;
-      if (this.autoTimer >= AUTO_NEXT_DELAY_SEC) {
-        this.advanceLine();
+        if (this.el.nextHint) this.el.nextHint.classList.remove('hidden');
       }
     }
   }

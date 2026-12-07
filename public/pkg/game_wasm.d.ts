@@ -7,6 +7,7 @@ export class GameEngine {
     allocate_stat(stat_idx: number): boolean;
     equip_skill(skill_id: number, slot: number): boolean;
     get_buffer_ptr(): number;
+    get_constant_flux_duration(): number;
     get_distance_walked(): number;
     get_hinokami_duration(): number;
     get_map_init_json(): string;
@@ -18,6 +19,10 @@ export class GameEngine {
     is_spotted(): boolean;
     load_profile_json(json: string): void;
     constructor(pos_x: number, pos_y: number);
+    /**
+     * Boss Death Checkpoint (Section 2.4): restart at 04:00 (1 in-game hour before Teoni appears!)
+     */
+    restart_before_boss(): void;
     set_attack_state(held: boolean, just_pressed: boolean): void;
     set_game_minutes(minutes: number): void;
     set_guard_state(held: boolean, just_pressed: boolean): void;
@@ -45,7 +50,9 @@ export class GameEngine {
     unlock_skill(skill_id: number): boolean;
     update(): void;
     /**
-     * Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5) or Breath Endurance mastery (ID 9, Lv. 0 -> Lv. 5)
+     * Upgrade an unlocked Breathing Art (Lv. 1 -> Lv. 5).
+     * Global passive Ultimate Duration node (ID 9) removed per Section 4.4 — upgrading Skill 7 or Skill 8
+     * directly increases ONLY that specific Ultimate's duration and power!
      */
     upgrade_skill(skill_id: number): boolean;
 }
@@ -58,6 +65,7 @@ export interface InitOutput {
     readonly gameengine_allocate_stat: (a: number, b: number) => number;
     readonly gameengine_equip_skill: (a: number, b: number, c: number) => number;
     readonly gameengine_get_buffer_ptr: (a: number) => number;
+    readonly gameengine_get_constant_flux_duration: (a: number) => number;
     readonly gameengine_get_distance_walked: (a: number) => number;
     readonly gameengine_get_hinokami_duration: (a: number) => number;
     readonly gameengine_get_map_init_json: (a: number) => [number, number];
@@ -69,6 +77,7 @@ export interface InitOutput {
     readonly gameengine_is_spotted: (a: number) => number;
     readonly gameengine_load_profile_json: (a: number, b: number, c: number) => void;
     readonly gameengine_new: (a: number, b: number) => number;
+    readonly gameengine_restart_before_boss: (a: number) => void;
     readonly gameengine_set_attack_state: (a: number, b: number, c: number) => void;
     readonly gameengine_set_game_minutes: (a: number, b: number) => void;
     readonly gameengine_set_guard_state: (a: number, b: number, c: number) => void;
