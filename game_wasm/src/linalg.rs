@@ -24,17 +24,17 @@ impl Vec2 {
         Vec2::new(self.x * s, self.y * s)
     }
 
-    /// TUGAS 1 (Bab 3.2): Hitung hasil kali titik `u . v`.
+    /// [SPRINT 1 - BAB 3 - TUGAS 1]: Hitung hasil kali titik `u . v`.
     pub fn dot(self, other: Vec2) -> f32 {
         self.x * other.x + self.y * other.y
     }
 
-    /// TUGAS 2 (Bab 3.2): Hitung norma Euclidean (panjang vektor) `||v||`.
+    /// [SPRINT 1 - BAB 3 - TUGAS 2]: Hitung norma Euclidean (panjang vektor) `||v||`.
     pub fn norm(self) -> f32 {
         self.dot(self).sqrt()
     }
 
-    /// TUGAS 3 (Bab 3.2): Normalisasi vektor (kembalikan `(0, 0)` jika normanya kurang dari `1e-6`).
+    /// [SPRINT 1 - BAB 3 - TUGAS 3]: Normalisasi vektor (kembalikan `(0, 0)` jika normanya kurang dari `1e-6`).
     pub fn normalize(self) -> Vec2 {
         let n = self.norm();
         if n < 1e-6 {
@@ -44,7 +44,7 @@ impl Vec2 {
         }
     }
 
-    /// TUGAS 4 (Bab 3.3): Proyeksikan vektor `u` (`self`) secara ortogonal pada vektor `a`.
+    /// [SPRINT 1 - BAB 3 - TUGAS 4]: Proyeksikan vektor `u` (`self`) secara ortogonal pada vektor `a`.
     /// Rumus `proj_a(u) = ((u . a) / (a . a)) * a`
     /// Kembalikan `(0, 0)` jika `a . a` kurang dari `1e-12` untuk menghindari pembagian dengan nol.
     pub fn project_onto(self, a: Vec2) -> Vec2 {
@@ -56,14 +56,14 @@ impl Vec2 {
         }
     }
 
-    /// TUGAS 5 (Bab 3.3): Hitung kecepatan luncur dengan mengurangi komponen yang sejajar dengan vektor normal dinding.
+    /// [SPRINT 1 - BAB 3 - TUGAS 5]: Hitung kecepatan luncur dengan mengurangi komponen yang sejajar dengan vektor normal dinding.
     /// Rumus `v_slide = v - proj_normal(v)`
     pub fn slide_along_wall(self, wall_normal: Vec2) -> Vec2 {
         self.sub(self.project_onto(wall_normal))
     }
 }
 
-/// TUGAS 6 (Bab 3.2): Deteksi pemain dalam jangkauan dan sudut pandang Trainer.
+/// [SPRINT 1 - BAB 3 - TUGAS 6]: Deteksi pemain dalam jangkauan dan sudut pandang Trainer.
 /// Kembalikan `true` jika jarak ke pemain tidak melebihi `range` dan sudut antara arah
 /// hadap Trainer dan arah ke pemain tidak melebihi `fov_degrees / 2`.
 pub fn trainer_can_see(

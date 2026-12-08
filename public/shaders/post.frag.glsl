@@ -16,6 +16,13 @@ uniform float u_hitFlash;
 uniform float u_cinematicGrade;
 uniform float u_camZoom;
 uniform float u_time;
+uniform float u_focusedSense;
+uniform vec2 u_playerUv;
+// [SPRINT 3 - BAB 5]: 3-State Dynamic Weather shader weights (0=Clear, 1=Foggy, 2=Rain)
+uniform float u_weatherFog;
+uniform float u_weatherRain;
+uniform float u_lightningAmt;
+uniform vec3 u_lightningColor;
 
 float sampleOcc(vec2 worldPos) {
   vec2 uv = clamp(worldPos / u_worldSize, vec2(0.0005), vec2(0.9995));
@@ -94,22 +101,32 @@ void main() {
     bloom += (ringSum / 8.0) * weights[r];
   }
 
-  vec3 color = base + bloom * 0.82;
+  // Phase 2.6: Soft-screen emissive bloom prevents bright glows from painting opaque washed-out discs over sprites!
+  vec3 color = base + bloom * mix(vec3(0.76), vec3(0.32), clamp(base, 0.0, 1.0));
 
-  // Multi-Layered Drifting Nighttime Forest Fog / Mist (Section 3.4)
-  // Thickens eerie dark-indigo atmosphere at night, shifts to warm burnt-orange mist at early dawn, dissolves by morning
+  // Multi-Layered Drifting Forest Fog / Mist (Section 3.4 & [SPRINT 3 - BAB 5] Foggy Weather)
+  // Weather == 1 (Foggy) noticeably thickens layered fog and reduces radial visibility distance around Tanjiro!
   float fogLayerA = fbmFog(worldPos * 0.0095 + vec2(u_time * 0.09, u_time * 0.03));
   float fogLayerB = fbmFog(worldPos * 0.0190 + vec2(-u_time * 0.06, u_time * 0.045));
   float fogDensity = smoothstep(0.32, 0.86, fogLayerA * 0.62 + fogLayerB * 0.38);
-  float fogAmount = fogDensity * mix(0.26, 0.04, u_dawnProgress);
-  vec3 fogColor = mix(
+  vec2 dPlayerFog = (screenTopDown - u_playerUv) * vec2(u_viewSize.x / u_viewSize.y, 1.0);
+  float distFromPlayer = length(dPlayerFog);
+  float weatherFogBoost = u_weatherFog * (0.28 + 0.44 * smoothstep(0.14, 0.56, distFromPlayer) * (0.55 + 0.45 * fogDensity));
+  float fogAmount = clamp(fogDensity * mix(0.26, 0.04, u_dawnProgress) + weatherFogBoost, 0.0, 0.84);
+  vec3 baseFogColor = mix(
     vec3(0.11, 0.15, 0.24),
     mix(vec3(0.58, 0.28, 0.15), vec3(0.88, 0.78, 0.62), smoothstep(0.32, 1.0, u_dawnProgress)),
     smoothstep(0.0, 0.45, u_dawnProgress)
   );
+  vec3 thickFogColor = mix(vec3(0.24, 0.29, 0.38), vec3(0.74, 0.78, 0.84), u_dawnProgress);
+  vec3 fogColor = mix(baseFogColor, thickFogColor, clamp(u_weatherFog * 0.75, 0.0, 0.75));
+  if (u_lightningAmt > 0.005) {
+    fogColor += u_lightningColor * (u_lightningAmt * (0.34 + fogDensity * 0.28));
+  }
   color = mix(color, fogColor, fogAmount);
 
   // Volumetric 2D Diagonal Sunbeams (God Rays) & Subtle Moonlight Shafts
+  // Phase 2.5: Daytime Rain disables sun rays completely!
   vec2 beamDir = normalize(mix(vec2(0.45, 0.89), vec2(-0.68, 0.73), u_dawnProgress));
   vec2 perpDir = vec2(-beamDir.y, beamDir.x);
   float stripeCoord = dot(worldPos * 1.12, perpDir);
@@ -124,8 +141,8 @@ void main() {
   gap = clamp(gap, 0.15, 1.0);
 
   float skyFade = mix(1.0, 0.40, screenTopDown.y);
-  float moonShaftAmt = (1.0 - u_dawnProgress) * 0.045;
-  float sunShaftAmt  = smoothstep(0.10, 0.95, u_dawnProgress) * 0.22;
+  float moonShaftAmt = (1.0 - u_dawnProgress) * (1.0 - u_weatherRain * 0.85) * 0.045;
+  float sunShaftAmt  = smoothstep(0.10, 0.95, u_dawnProgress) * (1.0 - u_weatherRain) * 0.22;
   vec3 sunShaftCol = mix(
     vec3(0.95, 0.40, 0.16), // Deep burnt-orange early dawn shafts
     vec3(1.00, 0.84, 0.54), // Soft natural golden morning shafts
@@ -134,36 +151,69 @@ void main() {
 
   color += vec3(0.50, 0.68, 0.96) * (shafts * gap * skyFade * moonShaftAmt);
   color += sunShaftCol * (shafts * gap * skyFade * sunShaftAmt);
+  if (u_lightningAmt > 0.005) {
+    // High-sky sheet glow through tree canopy gaps & storm mist (White -> Electric Blue -> Deep Violet!)
+    float stormGap = mix(0.52, 1.0, gap);
+    float skySheet = (0.32 + 0.68 * skyFade) * (0.65 + 0.35 * fogDensity);
+    color += u_lightningColor * (u_lightningAmt * stormGap * skySheet * 0.28);
+  }
 
-  // Dramatic 4-Stop Post-06:00 Sunrise Color Grading
-  color *= computeDawnGrade(u_dawnProgress);
+  // Dramatic 4-Stop Post-06:00 Sunrise Color Grading -> Cool Overcast Gray during Daytime Rain (Phase 2.5!)
+  float dayRain = u_dawnProgress * u_weatherRain;
+  vec3 clearGrade = computeDawnGrade(u_dawnProgress);
+  vec3 rainGrade = mix(vec3(0.84, 0.90, 1.04), vec3(0.84, 0.88, 0.94), u_dawnProgress);
+  color *= mix(clearGrade, rainGrade, u_weatherRain * 0.92);
 
-  // Restrained warm horizon glow during burnt-orange -> amber dawn (never overexposed!)
-  float orangePeak = sin(clamp(u_dawnProgress / 0.85, 0.0, 1.0) * 3.14159265);
+  // Suppress warm yellow/orange horizon wash when raining during daytime; shift to cool overcast storm tone!
+  float dryDayFactor = 1.0 - u_weatherRain;
+  float orangePeak = sin(clamp(u_dawnProgress / 0.85, 0.0, 1.0) * 3.14159265) * dryDayFactor;
   color += vec3(0.18, 0.07, 0.02) * orangePeak * (1.0 - screenTopDown.y * 0.55);
-  float morningWash = smoothstep(0.58, 1.0, u_dawnProgress);
+  float morningWash = smoothstep(0.58, 1.0, u_dawnProgress) * dryDayFactor;
   color += vec3(0.11, 0.08, 0.03) * morningWash * (1.0 - screenTopDown.y * 0.50);
+  if (dayRain > 0.01) {
+    float lumaRain = dot(color, vec3(0.299, 0.587, 0.114));
+    vec3 overcastGray = vec3(lumaRain * 0.84, lumaRain * 0.88, lumaRain * 0.94);
+    color = mix(color, overcastGray, clamp(dayRain * 0.52, 0.0, 0.55));
+  }
 
-  // High-Contrast Desaturated / Crimson Cinematic Color Grading (ONLY during Decapitation, Struggle & Stealth Thread!)
+  // Cinematic Color Grading during Execution, Struggle & Stealth Thread:
+  // - Daytime / Dawn (u_dawnProgress > 0.25): dramatic desaturated dimming + extra vignette framing.
+  // - Nighttime: NO extra dimming or dark vignette (keeps scene crisp, legible, with sharp contrast & crimson highlights!).
+  float dayWeight = smoothstep(0.18, 0.68, u_dawnProgress);
   if (u_cinematicGrade > 0.01) {
     float luma = dot(color, vec3(0.299, 0.587, 0.114));
     float contrastLuma = clamp((luma - 0.5) * 1.32 + 0.5, 0.0, 1.0);
     float redPop = clamp((color.r - max(color.g, color.b)) * 1.8, 0.0, 1.0);
-    vec3 cine = mix(vec3(contrastLuma * 0.88, contrastLuma * 0.86, contrastLuma * 0.90), color, 0.24);
-    cine += vec3(redPop * 0.55, 0.0, redPop * 0.04);
-    color = mix(color, cine, clamp(u_cinematicGrade * 0.86, 0.0, 0.88));
+    // Daytime dimmed monochrome-crimson grade
+    vec3 cineDay = mix(vec3(contrastLuma * 0.88, contrastLuma * 0.86, contrastLuma * 0.90), color, 0.24);
+    cineDay += vec3(redPop * 0.55, 0.0, redPop * 0.04);
+    // Nighttime crisp non-dimming contrast + crimson highlight grade
+    vec3 cineNight = mix(vec3(max(luma * 1.04, contrastLuma * 1.02)), color * 1.05, 0.58);
+    cineNight += vec3(redPop * 0.48, 0.02, redPop * 0.05);
+    vec3 cine = mix(cineNight, cineDay, dayWeight);
+    float blendAmt = clamp(u_cinematicGrade * mix(0.62, 0.86, dayWeight), 0.0, 0.88);
+    color = mix(color, cine, blendAmt);
   }
 
   // Strong Black Outer Vignette at Night -> smoothly opens up during Post-06:00 Sunrise (Section 3.4)
-  // Constricts peripheral screen borders into deep pure darkness at night (NO full-screen red damage flash!)
+  // Nighttime Execution adds ZERO extra dark vignette so combat stays clearly visible!
   vec2 centered = v_uv * 2.0 - 1.0;
   float vigDist = dot(centered * vec2(1.06, 1.12), centered * vec2(1.06, 1.12));
   float outerDark = smoothstep(0.28, 1.44, vigDist);
-  float vigMask = mix(1.0, 0.03, outerDark * clamp(mix(0.95, 0.22, u_dawnProgress) + u_cinematicGrade * 0.18, 0.0, 1.0));
+  float extraExecVig = u_cinematicGrade * 0.18 * dayWeight;
+  float vigMask = mix(1.0, 0.03, outerDark * clamp(mix(0.95, 0.22, u_dawnProgress) + extraExecVig, 0.0, 1.0));
   color *= vigMask;
 
   // Crisp Execution / Dawn Victory flash
   color = mix(color, vec3(0.96, 0.98, 1.0), clamp(u_hitFlash * 0.44, 0.0, 0.48));
+
+  // Phase 1.4: Pure Darkness Mask during Focused Sense (T) — ZERO circular ground patch underneath Tanjiro!
+  // World ground/environment fades to pure pitch-black (#000000), leaving ONLY emissive light sources/decorations,
+  // while Tanjiro's exact character sprite composites cleanly above with zero visible ground tiles underneath him.
+  if (u_focusedSense > 0.005) {
+    vec3 senseScene = bloom * 1.18;
+    color = mix(color, senseScene, clamp(u_focusedSense, 0.0, 1.0));
+  }
 
   // Soft filmic tone curve (prevents golden morning or firelight clipping/overexposure)
   color = color / (color + vec3(0.20)) * 1.14;

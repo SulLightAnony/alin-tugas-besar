@@ -1,12 +1,14 @@
 {
-  "version": "2.0",
+  "version": "2.5",
+  "audioManifest": "assets/audio/manifest.json",
   "gridStandard": {
     "tileSize": 16,
+    "tileTextureSize": 64,
     "entitySpriteSize": 32,
     "entityFootHitbox": 16,
     "portraitSize": 48,
     "iconSize": 24,
-    "notes": "Drop PNG files matching any path below to automatically replace programmatic pixel-art placeholders with zero code changes."
+    "notes": "Drop PNG files matching any path below to automatically replace programmatic placeholders with zero code changes."
   },
   "sprites": {
     "tanjiro_walk_down":       { "path": "assets/sprites/tanjiro/walk_down.png",      "frameWidth": 32, "frameHeight": 32, "frames": 4 },
@@ -31,17 +33,31 @@
     "herb_heal":               { "path": "assets/items/herb_heal.png",                "frameWidth": 16, "frameHeight": 16, "frames": 1 },
     "torch":                   { "path": "assets/items/torch.png",                    "frameWidth": 16, "frameHeight": 16, "frames": 1 },
 
-    "portrait_tanjiro_neutral":    { "path": "assets/portraits/tanjiro/neutral.png",    "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_tanjiro_determined": { "path": "assets/portraits/tanjiro/determined.png", "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_tanjiro_tense":      { "path": "assets/portraits/tanjiro/tense.png",      "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_tanjiro_shocked":    { "path": "assets/portraits/tanjiro/shocked.png",    "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_tanjiro_injured":    { "path": "assets/portraits/tanjiro/injured.png",    "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_teoni_menacing":     { "path": "assets/portraits/teoni/menacing.png",     "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_teoni_enraged":      { "path": "assets/portraits/teoni/enraged.png",      "frameWidth": 48, "frameHeight": 48, "frames": 1 },
+    "portrait_tanjiro_serious":           { "path": "assets/portraits/tanjiro/serious.png",           "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_neutral":           { "path": "assets/portraits/tanjiro/neutral.png",           "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_angry":             { "path": "assets/portraits/tanjiro/angry.png",             "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_bored":             { "path": "assets/portraits/tanjiro/bored.png",             "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_determined_smile":  { "path": "assets/portraits/tanjiro/determined_smile.png",  "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_embarrassed":       { "path": "assets/portraits/tanjiro/embarrassed.png",       "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_exhausted_sleepy":  { "path": "assets/portraits/tanjiro/exhausted_sleepy.png",  "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_hesitant":          { "path": "assets/portraits/tanjiro/hesitant.png",          "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_panic_heavy":       { "path": "assets/portraits/tanjiro/panic_heavy.png",       "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_panic_worried":     { "path": "assets/portraits/tanjiro/panic_worried.png",     "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_shocked_heavy":     { "path": "assets/portraits/tanjiro/shocked_heavy.png",     "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_shocked_light":     { "path": "assets/portraits/tanjiro/shocked_light.png",     "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_shocked_panic":     { "path": "assets/portraits/tanjiro/shocked_panic.png",     "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_smile":             { "path": "assets/portraits/tanjiro/smile.png",             "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_smile_brightful":   { "path": "assets/portraits/tanjiro/smile_brightful.png",   "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_smile_soft":        { "path": "assets/portraits/tanjiro/smile_soft.png",        "frameWidth": 757, "frameHeight": 567, "frames": 1 },
+    "portrait_tanjiro_wondering":         { "path": "assets/portraits/tanjiro/wondering.png",         "frameWidth": 757, "frameHeight": 567, "frames": 1 },
 
-    "portrait_support_nezuko":     { "path": "assets/portraits/support/nezuko.png",     "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_support_zenitsu":    { "path": "assets/portraits/support/zenitsu.png",    "frameWidth": 48, "frameHeight": 48, "frames": 1 },
-    "portrait_support_inosuke":    { "path": "assets/portraits/support/inosuke.png",    "frameWidth": 48, "frameHeight": 48, "frames": 1 },
+    "portrait_teoni_neutral":             { "path": "assets/portraits/teoni/neutral.png",            "frameWidth": 567, "frameHeight": 567, "frames": 1 },
+    "portrait_teoni_menacing":            { "path": "assets/portraits/teoni/neutral.png",            "frameWidth": 567, "frameHeight": 567, "frames": 1 },
+    "portrait_teoni_enraged":             { "path": "assets/portraits/teoni/neutral.png",            "frameWidth": 567, "frameHeight": 567, "frames": 1 },
+
+    "portrait_support_nezuko":            { "path": "assets/portraits/nezuko/neutral.png",            "frameWidth": 586, "frameHeight": 585, "frames": 1 },
+    "portrait_support_zenitsu":           { "path": "assets/portraits/zenitsu/smile.png",             "frameWidth": 567, "frameHeight": 567, "frames": 1 },
+    "portrait_support_inosuke":           { "path": "assets/portraits/inosuke/neutral.png",           "frameWidth": 1682,"frameHeight": 1772,"frames": 1 },
 
     "ui_skill_icons":          { "path": "assets/ui/skill_icons.png",                 "frameWidth": 24, "frameHeight": 24, "frames": 8 },
     "ui_cursor_arrow":         { "path": "assets/ui/cursor_arrow.png",                "frameWidth": 16, "frameHeight": 16, "frames": 1 },

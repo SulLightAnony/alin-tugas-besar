@@ -17,6 +17,8 @@ import { AssetManager } from './assets.js';
 import { SoundEngine } from './audio.js';
 import { DialogueEngine } from './dialogue.js';
 import { GameRenderer, VIEW_W, VIEW_H } from './renderer.js';
+import { FocusedSenseController } from './focused_sense.js';
+import { VECTOR_CATALOG, drawVectorPreview } from './vector_preview.js';
 
 const $ = (id) => document.getElementById(id);
 const SETTINGS_STORAGE_KEY = 'dsc_settings_v3';
@@ -53,13 +55,20 @@ const app = {
   keybinds: new KeybindManager(),
   dialogue: null,
   renderer: null,
+  focusedSense: null,
   mapInit: null,
   lastState: null,
 
   view: 'login', // 'login' | 'game'
   buildModalOpen: false,
   pauseModalOpen: false,
-  pauseSubView: 'main', // 'main' | 'settings'
+  quitConfirmOpen: false,
+  bridgeModalOpen: false,
+  pauseSubView: 'main', // 'main' | 'slots' | 'guide' | 'settings' | 'dev'
+  slotOverwriteConfirmId: null,
+  saveSlotsCache: [],
+  parryTutorialOpen: false,
+  pendingStartupTutorial: false,
   rebinding: null, // { actionId, slot } | null
   rebindCooldownUntil: 0,
   resultShown: false,
@@ -75,9 +84,18 @@ const app = {
   settings: {
     masterVol: 75,
     sfxVol: 65,
+    ambienceVol: 70,
+    bgmVol: 70,
     muted: false,
     screenShake: true,
+    developerMode: false, // [SPRINT 2 - BAB 4]: Default OFF (normal gameplay); ON enables Bab 4 Vector Bridge Puzzle
   },
+
+  // Audio cue transition trackers (zero-allocation state diffs)
+  prevWillPower: 0,
+  prevRunKills: 0,
+  prevGlintIds: new Set(),
+  lastAudioCueMs: { blood: 0, glint: 0 },
 
   // Input state
   heldCodes: new Set(),
@@ -89,7 +107,10 @@ const app = {
   lastFrameTime: 0,
   rafId: null,
   titleRafId: null,
-  toastTimer: null,
+  toastTimers: new Map(),
+  silentSaveInFlight: false,
+  silentSavePending: false,
+  lastSilentSaveMs: 0,
   reducedMotion: window.matchMedia('(prefers-reduced-motion: reduce)').matches,
 };
 
@@ -125,6 +146,8 @@ function saveSettings() {
 function applySettings() {
   app.sound.setMasterVolume(app.settings.masterVol / 100);
   app.sound.setSfxVolume(app.settings.sfxVol / 100);
+  app.sound.setAmbienceVolume((app.settings.ambienceVol ?? 70) / 100);
+  app.sound.setBgmVolume((app.settings.bgmVol ?? 70) / 100);
   app.sound.setMuted(app.settings.muted);
   if (app.renderer) {
     app.renderer.screenShakeEnabled = Boolean(app.settings.screenShake);
@@ -135,6 +158,8 @@ function applySettings() {
 function syncSettingsControls() {
   const mSlider = $('opt-master-vol');
   const sSlider = $('opt-sfx-vol');
+  const aSlider = $('opt-ambience-vol');
+  const bSlider = $('opt-bgm-vol');
   if (mSlider) {
     mSlider.value = String(app.settings.masterVol);
     $('opt-master-val').textContent = `${app.settings.masterVol}%`;
@@ -142,6 +167,16 @@ function syncSettingsControls() {
   if (sSlider) {
     sSlider.value = String(app.settings.sfxVol);
     $('opt-sfx-val').textContent = `${app.settings.sfxVol}%`;
+  }
+  if (aSlider) {
+    const amb = Math.max(0, Math.min(100, Number(app.settings.ambienceVol ?? 70)));
+    aSlider.value = String(amb);
+    $('opt-ambience-val').textContent = `${amb}%`;
+  }
+  if (bSlider) {
+    const bgm = Math.max(0, Math.min(100, Number(app.settings.bgmVol ?? 70)));
+    bSlider.value = String(bgm);
+    $('opt-bgm-val').textContent = `${bgm}%`;
   }
   const muteBtn = $('opt-mute');
   if (muteBtn) {
@@ -158,6 +193,18 @@ function syncSettingsControls() {
     const isFs = Boolean(document.fullscreenElement);
     fsBtn.classList.toggle('active', isFs);
     fsBtn.textContent = isFs ? 'ON' : 'OFF';
+  }
+  const devModeBtn = $('btn-dev-mode');
+  if (devModeBtn) {
+    const on = Boolean(app.settings.developerMode);
+    devModeBtn.classList.toggle('active', on);
+    devModeBtn.textContent = on ? 'ON' : 'OFF';
+  }
+  const devVecBtn = $('btn-dev-vectors');
+  if (devVecBtn) {
+    const on = Boolean(app.renderer && app.renderer.showVectors);
+    devVecBtn.classList.toggle('active', on);
+    devVecBtn.textContent = on ? 'ON' : 'OFF';
   }
 }
 
@@ -209,14 +256,16 @@ function bindInfoTooltip(badgeEl, text, subText = '') {
 async function bootstrap() {
   app.keybinds.load();
   await app.assets.init();
-  app.renderer = new GameRenderer($('game-canvas'), $('overlay-canvas'), app.assets);
+  await app.sound.initManifest();
+  app.renderer = new GameRenderer($('game-canvas'), $('overlay-canvas'), app.assets, app.sound);
   await app.renderer.init();
+  app.focusedSense = new FocusedSenseController(app.sound);
   loadSettings();
 
-  // Initialize Tanjiro HUD portrait immediately
+  // Initialize Tanjiro HUD portrait immediately with his Serious expression
   const hudPort = $('hud-portrait');
   if (hudPort) {
-    hudPort.src = app.assets.getPortraitUrl('tanjiro', 'neutral');
+    hudPort.src = app.assets.getPortraitUrl('tanjiro', 'serious');
   }
 
   app.dialogue = new DialogueEngine(app.assets, app.sound, {
@@ -228,9 +277,20 @@ async function bootstrap() {
       if (app.engine) app.engine.set_paused(true);
     },
     onComplete: () => {
+      // Phase C.4: Keep HUD hidden & engine paused when handing off from Opening Monologue to Startup Parry Tutorial!
+      if (app.pendingStartupTutorial) {
+        return;
+      }
       const hud = $('hud-layer');
       if (hud) hud.classList.remove('hud-hidden-dialogue');
-      if (app.engine && !app.pauseModalOpen && !app.buildModalOpen && !app.resultShown) {
+      if (
+        app.engine &&
+        !app.pauseModalOpen &&
+        !app.buildModalOpen &&
+        !app.parryTutorialOpen &&
+        !app.bridgeModalOpen &&
+        !app.resultShown
+      ) {
         app.engine.set_paused(false);
       }
     },
@@ -240,7 +300,6 @@ async function bootstrap() {
     box: $('dlg-box'),
     portrait: $('dlg-portrait'),
     speaker: $('dlg-speaker'),
-    emotionTag: $('dlg-emotion'),
     text: $('dlg-text'),
     nextHint: $('dlg-next-hint'),
     skipBar: $('dlg-skip-bar'),
@@ -272,10 +331,13 @@ function showToast(elId, msg, isError = false) {
   if (!el) return;
   el.style.color = isError ? '#eb5e67' : '#52b88d';
   el.textContent = msg;
-  clearTimeout(app.toastTimer);
-  app.toastTimer = setTimeout(() => {
+  const prev = app.toastTimers.get(elId);
+  if (prev) clearTimeout(prev);
+  const tid = setTimeout(() => {
     if (el.textContent === msg) el.textContent = '';
+    app.toastTimers.delete(elId);
   }, 3000);
+  app.toastTimers.set(elId, tid);
 }
 
 function syncHudKeybindBadges() {
@@ -463,6 +525,7 @@ function wireLoginEvents() {
 
       app.mapInit = JSON.parse(app.engine.get_map_init_json());
       app.renderer.setMapData(app.mapInit);
+      app.sound.setWorldData(app.mapInit);
 
       app.user = data;
       $('upass').value = '';
@@ -478,6 +541,13 @@ function wireLoginEvents() {
   });
 }
 
+function reseedEngineRng() {
+  if (!app.engine || typeof app.engine.set_rng_seed !== 'function') return;
+  const lo = ((Date.now() ^ Math.floor(Math.random() * 0xffffffff)) >>> 0);
+  const hi = (Math.floor(Math.random() * 0xffffffff) >>> 0);
+  app.engine.set_rng_seed(lo, hi);
+}
+
 function enterMountFujikasane(keepSavedPos) {
   app.sound.unlock();
   if (app.dialogue && app.dialogue.active) {
@@ -491,14 +561,30 @@ function enterMountFujikasane(keepSavedPos) {
   clearHeldInputs();
 
   app.renderer.clearBloodDecals();
+  app.renderer.resetLightning();
+  if (app.focusedSense) {
+    app.focusedSense.cancel();
+    app.focusedSense.target = null;
+  }
+  reseedEngineRng();
   app.engine.start_world(keepSavedPos);
   app.lastState = JSON.parse(app.engine.get_render_state_json());
+  app.prevWillPower = Number(app.lastState.will_power || 0);
+  app.prevRunKills = Number(app.lastState.run_kills || 0);
+  app.prevGlintIds.clear();
+  app.sound.resetFootsteps();
   showView('game');
   showToast('hud-toast', 'Mount Fujikasane Forest — 00:00');
   startLoop();
 
   app.openingDialoguePlayed = true;
-  app.dialogue.start('opening');
+  // Phase C.4: Immediately after opening monologue finishes (and BEFORE gameplay HUD fades in),
+  // present the clean Parry / Block / Posture Guide Modal so combat flows uninterrupted!
+  app.pendingStartupTutorial = true;
+  app.dialogue.start('opening', () => {
+    app.pendingStartupTutorial = false;
+    openParryTutorialModal(true);
+  });
 }
 
 function restartBeforeBossCheckpoint() {
@@ -515,10 +601,13 @@ function restartBeforeBossCheckpoint() {
   clearHeldInputs();
 
   app.renderer.clearBloodDecals();
+  app.renderer.resetLightning();
+  reseedEngineRng();
   app.engine.restart_before_boss();
   app.lastState = JSON.parse(app.engine.get_render_state_json());
+  app.sound.resetFootsteps();
   showView('game');
-  showToast('hud-toast', 'Boss Checkpoint — 04:00 (Teoni arrives at 05:00)');
+  showToast('hud-toast', 'Boss Checkpoint — 04:30 (Teoni arrives at 05:00)');
   startLoop();
 }
 
@@ -559,8 +648,22 @@ async function signOutToLogin(message = '') {
     app.dialogue.finish();
   }
   stopLoop();
+  app.sound.stopAmbience();
+  app.sound.stopBgm();
+  app.sound.resetFootsteps();
+  if (app.renderer) {
+    app.renderer.clearBloodDecals();
+    app.renderer.resetLightning();
+  }
+  if (app.focusedSense) {
+    app.focusedSense.cancel();
+    app.focusedSense.target = null;
+  }
   app.engine = null;
   app.user = null;
+  app.lastState = null;
+  app.silentSaveInFlight = false;
+  app.silentSavePending = false;
   clearHeldInputs();
   closeAllModals(true);
   showView('login');
@@ -573,46 +676,184 @@ function startLoop() {
   app.lastFrameTime = performance.now();
 
   const tick = (now) => {
+    // Always schedule next frame safely unless explicitly stopped so transient errors never freeze the canvas!
+    app.rafId = requestAnimationFrame(tick);
+
     const dt = Math.min(0.05, Math.max(0.001, (now - app.lastFrameTime) / 1000));
     app.lastFrameTime = now;
 
     if (app.engine && app.view === 'game') {
-      if (app.lastState) {
-        const wx = app.lastState.cam_x + app.mouseScreen.x;
-        const wy = app.lastState.cam_y + app.mouseScreen.y;
-        app.engine.set_mouse_world(wx, wy);
-      }
-
-      app.engine.set_input(app.inputMask);
-      app.engine.set_attack_state(app.attackHeld, false);
-      app.engine.set_heavy_attack_state(app.heavyHeld, false);
-      app.engine.set_guard_state(app.guardHeld, false);
-      app.engine.step(dt);
-
-      const state = JSON.parse(app.engine.get_render_state_json());
-      app.lastState = state;
-
-      app.sound.playList(state.sfx);
-      app.renderer.render(state, app.mouseScreen, dt);
-      updateGameHud(state);
-
-      if (state.boss && !app.teoniDialoguePlayed && app.dialogue && !app.dialogue.active) {
-        app.teoniDialoguePlayed = true;
-        app.dialogue.start('teoni');
-      }
-
-      if (state.stage_status !== 0 && !app.resultShown) {
-        app.resultShown = true;
-        if (state.stage_status === 1 && !app.victoryDialoguePlayed && app.dialogue) {
-          app.victoryDialoguePlayed = true;
-          app.dialogue.start('victory', () => showResultModal(state));
-        } else {
-          showResultModal(state);
+      try {
+        if (app.lastState) {
+          // Unproject screen cursor through active camera zoom (1.15x..1.36x) so aim matches visual cursor accurately!
+          const zoom = Math.max(1.0, app.lastState.cam_zoom || 1.0);
+          const wx = app.lastState.cam_x + (app.mouseScreen.x - VIEW_W * 0.5) / zoom + VIEW_W * 0.5;
+          const wy = app.lastState.cam_y + (app.mouseScreen.y - VIEW_H * 0.5) / zoom + VIEW_H * 0.5;
+          app.engine.set_mouse_world(wx, wy);
         }
+
+        app.engine.set_input(app.inputMask);
+        app.engine.set_attack_state(app.attackHeld, false);
+        app.engine.set_heavy_attack_state(app.heavyHeld, false);
+        app.engine.set_guard_state(app.guardHeld, false);
+        app.engine.step(dt);
+
+        const state = JSON.parse(app.engine.get_render_state_json());
+        app.lastState = state;
+
+        // Immediate SQLite sync whenever a Vector Talisman is collected (records into player_vectors!)
+        if (state.talismans_dirty) {
+          app.engine.ack_talismans_dirty();
+          app.sound.play('talisman_pickup');
+          if (app.focusedSense && Array.isArray(state.collected_vectors)) {
+            for (const cid of state.collected_vectors) {
+              app.focusedSense.clearGuideIfTarget(cid);
+            }
+          }
+          saveToSqlite('hud-toast');
+        }
+
+        // [SPRINT 3 - BAB 5]: Coalesced background SQLite sync for weather, enemy battle_logs, catches & Will Power
+        if (state.weather_dirty || state.battle_logs_dirty || state.catches_dirty || state.will_power_dirty) {
+          app.engine.ack_phase_c_dirty();
+          saveToSqliteSilent();
+        }
+
+        // Taking damage immediately interrupts Focused Sense and restores normal camera & time!
+        if (state.focused_sense_interrupted) {
+          app.engine.ack_focused_sense_interrupted();
+          if (app.focusedSense) {
+            app.focusedSense.cancel();
+          }
+          showToast('hud-toast', 'Focused Sense disrupted!');
+        }
+
+        // Reusable Focused Sense (T) tick using live uncollected world targets (Phase 1.3 one-by-one reveal!)
+        let fsData = null;
+        if (app.focusedSense) {
+          const uncollectedTargets = getUncollectedSenseTargets(state);
+          const fsRes = app.focusedSense.update(dt, uncollectedTargets);
+          if (fsRes.finishedChannel) {
+            app.engine.set_focused_sense_active(false);
+            const revealedRaw = app.engine.reveal_next_talisman();
+            try {
+              const revealed = JSON.parse(revealedRaw || '{}');
+              if (revealed && revealed.id) {
+                app.focusedSense.setNavigatorTarget({
+                  id: revealed.id,
+                  x: revealed.x,
+                  y: revealed.y,
+                  label: `Talisman ${revealed.id}`,
+                });
+              }
+            } catch {
+              // Keep existing target fallback cleanly
+            }
+          }
+          fsData = app.focusedSense.getRenderData(app.keybinds);
+        }
+
+        const modalBlocking = Boolean(
+          app.pauseModalOpen ||
+          app.buildModalOpen ||
+          app.parryTutorialOpen ||
+          app.bridgeModalOpen ||
+          app.quitConfirmOpen ||
+          app.resultShown
+        );
+        const dialogueActive = Boolean(app.dialogue && app.dialogue.active);
+        const allowLightning = !(modalBlocking || dialogueActive);
+        app.sound.playList(state.sfx);
+
+        // Additional Sound Master registry cues derived cleanly from live frame state
+        if (Array.isArray(state.blood_events) && state.blood_events.length > 0 && now - app.lastAudioCueMs.blood > 90) {
+          app.lastAudioCueMs.blood = now;
+          app.sound.play('blood_splatter', 0.85);
+        }
+        const curWp = Number(state.will_power || 0);
+        if (curWp > app.prevWillPower) {
+          app.sound.play('will_power_gain', 0.9);
+        }
+        app.prevWillPower = curWp;
+        const curKills = Number(state.run_kills || 0);
+        if (curKills > app.prevRunKills) {
+          app.sound.play('demon_death_dissolve', 0.85);
+        }
+        app.prevRunKills = curKills;
+        if (Array.isArray(state.demons)) {
+          const activeGlints = new Set();
+          let newlyGlinted = false;
+          for (let i = 0; i < state.demons.length; i++) {
+            const dm = state.demons[i];
+            if (dm && dm.telegraph_glint > 0) {
+              activeGlints.add(dm.id);
+              if (!app.prevGlintIds.has(dm.id)) newlyGlinted = true;
+            }
+          }
+          app.prevGlintIds = activeGlints;
+          if (newlyGlinted && now - app.lastAudioCueMs.glint > 180) {
+            app.lastAudioCueMs.glint = now;
+            app.sound.play('demon_eye_glint', 0.78);
+          }
+        }
+
+        const focusedSenseActive = Boolean(
+          state.focused_sense_active || (app.focusedSense && app.focusedSense.isChanneling())
+        );
+
+        // Dynamic 2D Stereo Spatial Ambience (River, Fire/Torches, Night/Day Forest, Rain, Wind, Indoor Muffle)
+        app.sound.updateAmbience(state, dt, {
+          paused: modalBlocking,
+          focusedSense: focusedSenseActive,
+          dialogueActive,
+        });
+
+        // Daytime & Boss Fight Background Music (Boss priority + smooth crossfade + Pause/Dialogue/Sense ducking)
+        app.sound.updateBgm(state, dt, {
+          paused: modalBlocking,
+          focusedSense: focusedSenseActive,
+          dialogueActive,
+        });
+
+        // Surface-aware stride-synchronized footsteps + Stealth Thread creep modulation
+        app.sound.updateFootsteps(state, dt, {
+          paused: modalBlocking,
+          focusedSense: focusedSenseActive,
+          dialogueActive,
+        });
+
+        app.renderer.render(state, app.mouseScreen, dt, fsData, allowLightning);
+        updateGameHud(state);
+
+        // 30-second Anti-Camping Warning Dialogue (first time camp timer reaches 30s)
+        if (
+          state.camp_warning_trigger &&
+          !app.parryTutorialOpen &&
+          app.dialogue &&
+          !app.dialogue.active
+        ) {
+          app.engine.ack_camp_warning();
+          app.dialogue.start('camp_warning');
+        }
+
+        if (state.boss && !app.teoniDialoguePlayed && app.dialogue && !app.dialogue.active) {
+          app.teoniDialoguePlayed = true;
+          app.dialogue.start('teoni');
+        }
+
+        if (state.stage_status !== 0 && !app.resultShown) {
+          app.resultShown = true;
+          if (state.stage_status === 1 && !app.victoryDialoguePlayed && app.dialogue) {
+            app.victoryDialoguePlayed = true;
+            app.dialogue.start('victory', () => showResultModal(state));
+          } else {
+            showResultModal(state);
+          }
+        }
+      } catch (err) {
+        console.error('[GameLoop Error]', err);
       }
     }
-
-    app.rafId = requestAnimationFrame(tick);
   };
 
   app.rafId = requestAnimationFrame(tick);
@@ -646,15 +887,100 @@ function recomputeMovementMask() {
   app.guardHeld = guard;
 }
 
+function getUncollectedSenseTargets(state) {
+  if (!state || !state.talisman_quest_active || !Array.isArray(state.talismans)) return [];
+  return state.talismans
+    .filter((t) => !t.collected)
+    .map((t) => ({ id: t.id, x: t.x, y: t.y, label: `Talisman ${t.id}` }));
+}
+
+function handleExitBridgeInteract(state) {
+  if (!app.engine || !state || !state.near_exit_bridge || state.bridge_open || state.in_map_2) {
+    return false;
+  }
+  const count = Array.isArray(state.collected_vectors) ? state.collected_vectors.length : 0;
+  if (count < 4) {
+    app.sound.play('ui_back');
+    showToast('hud-toast', `Collect all 4 Vector Talismans first (${count}/4).`);
+    return true;
+  }
+  if (!app.settings.developerMode) {
+    // Developer Mode OFF: immediately dispel mystical fog and persist bridge_open = 1 to SQLite!
+    if (app.engine.open_exit_bridge_normal()) {
+      showToast('hud-toast', 'The mystical fog parts — cross the Exit Bridge!');
+      saveToSqlite('hud-toast');
+    }
+    return true;
+  }
+  // Developer Mode ON ([SPRINT 2 - BAB 4]): launch interactive Vector Bridge Seal Modal!
+  openVectorBridgeModal();
+  return true;
+}
+
 function triggerBoundAction(code, isRepeat = false) {
   if (
     !app.engine ||
     app.view !== 'game' ||
     app.buildModalOpen ||
     app.pauseModalOpen ||
+    app.parryTutorialOpen ||
+    app.bridgeModalOpen ||
     app.resultShown ||
     (app.dialogue && app.dialogue.active)
   ) {
+    return;
+  }
+
+  const st = app.lastState;
+  if (st && st.in_map_2) return;
+
+  // Focused Sense (T) toggle & rhythm lane keys
+  if (!isRepeat && app.keybinds.matches('focusedSense', code)) {
+    if (!app.focusedSense) return;
+    if (app.focusedSense.isChanneling()) {
+      app.focusedSense.cancel();
+      app.engine.set_focused_sense_active(false);
+      app.sound.play('ui_back');
+      return;
+    }
+    if (!st || !st.talisman_quest_active) {
+      showToast('hud-toast', 'Focused Sense unlocks at 07:00 during the Talisman Quest.');
+      return;
+    }
+    // Phase 1.3: Strict One-by-One Rule — lock T while a revealed talisman navigator is still active!
+    if (st.active_sensed_talisman_id || app.focusedSense.isGuiding()) {
+      app.sound.play('ui_back');
+      showToast('hud-toast', 'Retrieve the sensed Talisman first before focusing again.');
+      return;
+    }
+    const targets = getUncollectedSenseTargets(st);
+    const res = app.focusedSense.toggle(targets);
+    if (res.started) {
+      clearHeldInputs();
+      app.engine.set_focused_sense_active(true);
+      app.sound.play('sense_activate');
+    } else if (res.reason === 'no_targets') {
+      showToast('hud-toast', 'All 4 Talismans collected — follow the arrow to the Exit Bridge!');
+    }
+    return;
+  }
+
+  // While channeling Focused Sense rhythm minigame, route lane keydown cleanly (Tap + Hold Red Pulses!)
+  if (app.focusedSense && app.focusedSense.isChanneling()) {
+    if (!isRepeat) {
+      if (app.keybinds.matches('senseLeft', code)) {
+        app.focusedSense.handleLaneDown(0);
+        return;
+      }
+      if (app.keybinds.matches('senseCenter', code)) {
+        app.focusedSense.handleLaneDown(1);
+        return;
+      }
+      if (app.keybinds.matches('senseRight', code)) {
+        app.focusedSense.handleLaneDown(2);
+        return;
+      }
+    }
     return;
   }
 
@@ -669,6 +995,9 @@ function triggerBoundAction(code, isRepeat = false) {
 
   const matchesGuard = app.keybinds.matches('blockParry', code);
   const matchesInteract = app.keybinds.matches('interact', code);
+  if (matchesInteract && !isRepeat && st && st.near_exit_bridge && !st.bridge_open) {
+    if (handleExitBridgeInteract(st)) return;
+  }
   if (matchesGuard && matchesInteract) {
     app.guardHeld = true;
     if (!isRepeat) app.engine.trigger_context_f(true, true);
@@ -725,10 +1054,22 @@ function wireGameplayInputs() {
       applyRebindCode(mouseButtonToCode(e.button));
       return;
     }
+    if (app.parryTutorialOpen) {
+      if (e.target && e.target.closest && e.target.closest('#btn-tut-continue')) return;
+      const mCode = mouseButtonToCode(e.button);
+      if (app.keybinds.matches('blockParry', mCode)) {
+        e.preventDefault();
+        e.stopPropagation();
+        closeParryTutorialModal(true);
+      }
+      return;
+    }
     if (
       app.view !== 'game' ||
       app.buildModalOpen ||
       app.pauseModalOpen ||
+      app.quitConfirmOpen ||
+      app.bridgeModalOpen ||
       app.resultShown ||
       (app.dialogue && app.dialogue.active)
     ) return;
@@ -772,13 +1113,32 @@ function wireGameplayInputs() {
       return;
     }
 
+    if (app.parryTutorialOpen) {
+      if (
+        app.keybinds.matches('blockParry', e.code) ||
+        e.code === 'Space' ||
+        e.code === 'Enter' ||
+        e.code === 'Escape'
+      ) {
+        e.preventDefault();
+        e.stopPropagation();
+        const triggerImmediateParry = app.keybinds.matches('blockParry', e.code);
+        closeParryTutorialModal(triggerImmediateParry);
+      }
+      return;
+    }
+
     if (e.code === 'Escape' || app.keybinds.matches('pauseMenu', e.code)) {
       e.preventDefault();
-      if (app.buildModalOpen) {
+      if (app.quitConfirmOpen) {
+        closeQuitConfirmModal();
+      } else if (app.bridgeModalOpen) {
+        closeVectorBridgeModal();
+      } else if (app.buildModalOpen) {
         closeBuildModal();
       } else if (!app.resultShown) {
         if (app.pauseModalOpen) {
-          if (app.pauseSubView === 'settings') {
+          if (app.pauseSubView !== 'main') {
             setPauseSubView('main');
           } else {
             closePauseModal();
@@ -809,7 +1169,7 @@ function wireGameplayInputs() {
       return;
     }
 
-    if (app.pauseModalOpen || app.resultShown) return;
+    if (app.pauseModalOpen || app.bridgeModalOpen || app.resultShown) return;
 
     if (
       e.code === 'Space' ||
@@ -820,12 +1180,33 @@ function wireGameplayInputs() {
       e.preventDefault();
     }
 
+    // While Focused Sense rhythm minigame is active, route lane/cancel keys directly without holding WASD movement!
+    if (app.focusedSense && app.focusedSense.isChanneling()) {
+      triggerBoundAction(e.code, e.repeat);
+      return;
+    }
+
     app.heldCodes.add(e.code);
     recomputeMovementMask();
     triggerBoundAction(e.code, e.repeat);
   });
 
   window.addEventListener('keyup', (e) => {
+    // Phase 1.4: Release tracking for Focused Sense Hold Red Pulses!
+    if (app.focusedSense && app.focusedSense.isChanneling()) {
+      if (app.keybinds.matches('senseLeft', e.code)) {
+        app.focusedSense.handleLaneUp(0);
+        return;
+      }
+      if (app.keybinds.matches('senseCenter', e.code)) {
+        app.focusedSense.handleLaneUp(1);
+        return;
+      }
+      if (app.keybinds.matches('senseRight', e.code)) {
+        app.focusedSense.handleLaneUp(2);
+        return;
+      }
+    }
     app.heldCodes.delete(e.code);
     recomputeMovementMask();
     if (app.keybinds.matches('lightAttack', e.code)) {
@@ -912,14 +1293,12 @@ function handleBuildModalKeys(e) {
 }
 
 // ======================== CLEAN IN-GAME HUD & TELEMETRY (SECTION 4.2) ========================
+// [SPRINT 1 - BAB 3]: Toggle Vector Debug Overlay (moved inside Developer Hub + V/F3 shortcut)
 function toggleVectorDebug() {
   app.sound.play('ui_focus');
   app.renderer.showVectors = !app.renderer.showVectors;
   $('math-hud').classList.toggle('hidden', !app.renderer.showVectors);
-  const pauseVecBtn = $('btn-pause-vectors');
-  if (pauseVecBtn) {
-    pauseVecBtn.classList.toggle('active', app.renderer.showVectors);
-  }
+  syncSettingsControls();
 }
 
 function updateGameHud(s) {
@@ -929,11 +1308,11 @@ function updateGameHud(s) {
   const ultPct = Math.max(0, Math.min(100, s.ult));
   const expPct = Math.max(0, Math.min(100, (s.player_exp / Math.max(1, s.exp_to_next)) * 100));
 
-  const pEmotion = hpRatio < 0.35
-    ? 'injured'
-    : (s.hinokami_timer > 0 || s.constant_flux_timer > 0 || s.boss)
-      ? 'determined'
-      : 'neutral';
+  const pEmotion = hpRatio < 0.30
+    ? 'panic_heavy'
+    : (s.hinokami_timer > 0 || s.constant_flux_timer > 0)
+      ? 'determined_smile'
+      : 'serious';
   if (app.lastPortraitKey !== pEmotion) {
     app.lastPortraitKey = pEmotion;
     const pEl = $('hud-portrait');
@@ -976,11 +1355,33 @@ function updateGameHud(s) {
     objEl.textContent = s.objective;
   }
 
+  // Phase 1.3: Slow-blinking yellow hint beneath 07:00 Talisman objective whenever T is ready to use!
+  const senseHintEl = $('hud-sense-hint');
+  if (senseHintEl) {
+    const collectedCount = Array.isArray(s.collected_vectors) ? s.collected_vectors.length : 0;
+    const channeling = Boolean(app.focusedSense && app.focusedSense.isChanneling());
+    const guiding = Boolean(s.active_sensed_talisman_id || (app.focusedSense && app.focusedSense.isGuiding()));
+    const showHint = Boolean(s.talisman_quest_active && !s.in_map_2 && collectedCount < 4 && !channeling && !guiding);
+    senseHintEl.classList.toggle('hidden', !showHint);
+    if (showHint) {
+      const k = app.keybinds.getPrimaryLabel('focusedSense') || 'T';
+      const txt = `Press (${k}) to Focus your Sense.`;
+      if (senseHintEl.textContent !== txt) senseHintEl.textContent = txt;
+    }
+  }
+
   // 3. Full-Width Bottom XP Edge Bar + Integrated LVL Badge
   $('hud-exp-fill').style.width = `${expPct.toFixed(1)}%`;
   $('hud-lvl').textContent = `${s.player_level}`;
 
-  // 4. Alerts, Level-Up Banner, Boss Bar & Neck-Cutting Struggle Bar
+  // 4. Alerts, Level-Up Banner, Boss Bar, Post-Teoni Save Recommendation & Map 2 Controls
+  const hudLayer = $('hud-layer');
+  if (hudLayer) hudLayer.classList.toggle('hud-hidden-map2', !!s.in_map_2);
+  const map2Wrap = $('map2-return-wrap');
+  if (map2Wrap) map2Wrap.classList.toggle('hidden', !s.in_map_2);
+  const saveBanner = $('teoni-save-banner');
+  if (saveBanner) saveBanner.classList.toggle('hidden', !(s.teoni_save_prompt_timer > 0) || !!s.in_map_2);
+
   $('hud-spotted-badge').classList.toggle('hidden', !s.is_spotted);
   $('level-up-toast').classList.toggle('hidden', s.level_up_banner <= 0);
   $('boss-banner').classList.toggle('hidden', !(s.boss_banner > 0));
@@ -1119,12 +1520,27 @@ function updateSkillSlotUI(key, skillId, cd, sp, isUlt, ultVal, hinokamiActive, 
 // ======================== MODALS (CHARACTER/SKILLS, PAUSE & SETTINGS, RESULT) ========================
 function wireHudAndModalEvents() {
   $('hud-btn-build').addEventListener('click', () => openBuildModal());
-  $('hud-btn-save').addEventListener('click', () => saveToSqlite('hud-toast'));
+  // Phase 3.3: Top-Right Save button acts strictly as a direct shortcut opening the Save modal
+  $('hud-btn-save').addEventListener('click', () => {
+    if (
+      !app.engine ||
+      app.buildModalOpen ||
+      app.quitConfirmOpen ||
+      app.bridgeModalOpen ||
+      app.parryTutorialOpen ||
+      app.resultShown ||
+      (app.dialogue && app.dialogue.active)
+    ) return;
+    openPauseModal('slots');
+  });
   $('hud-btn-menu').addEventListener('click', () => openPauseModal('main'));
 
   $('slot-q').addEventListener('click', () => app.engine && app.engine.trigger_skill_slot(0));
   $('slot-e').addEventListener('click', () => app.engine && app.engine.trigger_skill_slot(1));
   $('slot-r').addEventListener('click', () => app.engine && app.engine.trigger_skill_slot(2));
+
+  // Support Tab Will Power concise `(i)` tooltip (Phase 3.3)
+  bindInfoTooltip($('wp-info-badge'), 'Execute demons to gain Will Power.');
 
   // Character & Circular Skill Tree modal
   $('btn-close-build').addEventListener('click', () => closeBuildModal());
@@ -1132,19 +1548,48 @@ function wireHudAndModalEvents() {
     btn.addEventListener('click', () => switchBuildTab(btn.dataset.tab));
   });
 
-  // Pause & Settings modal (Section 4.3: Exact 4 options + top-right Show Vectors toggle!)
-  $('btn-pause-vectors').addEventListener('click', () => toggleVectorDebug());
+  // Pause Menu (Order: Resume, Save / Load, Guide Book, Settings, Developer, Quit)
   $('btn-resume').addEventListener('click', () => closePauseModal());
-  $('btn-pause-restart').addEventListener('click', () => {
-    app.sound.play('ui_confirm');
-    enterMountFujikasane(false);
-  });
+  $('btn-pause-slots').addEventListener('click', () => setPauseSubView('slots'));
+  $('btn-slots-back').addEventListener('click', () => setPauseSubView('main'));
+  $('btn-pause-guide').addEventListener('click', () => setPauseSubView('guide'));
+  $('btn-guide-back').addEventListener('click', () => setPauseSubView('main'));
   $('btn-pause-settings').addEventListener('click', () => setPauseSubView('settings'));
   $('btn-settings-back').addEventListener('click', () => setPauseSubView('main'));
-  $('btn-pause-logout').addEventListener('click', async () => {
-    await saveToSqlite('pause-msg');
+  $('btn-pause-dev').addEventListener('click', () => setPauseSubView('dev'));
+  $('btn-dev-back').addEventListener('click', () => setPauseSubView('main'));
+  $('btn-pause-logout').addEventListener('click', () => openQuitConfirmModal());
+
+  // Quit Confirmation Modal (Phase 3.3)
+  $('btn-quit-cancel').addEventListener('click', () => closeQuitConfirmModal());
+  $('btn-quit-confirm').addEventListener('click', async () => {
+    closeQuitConfirmModal(true);
     await signOutToLogin('');
   });
+
+  // Footer Reset Confirmation (Save Modal Footer)
+  $('btn-reset-arm').addEventListener('click', () => {
+    app.sound.play('ui_focus');
+    $('btn-reset-arm').classList.add('hidden');
+    $('reset-confirm-box').classList.remove('hidden');
+  });
+  $('btn-reset-cancel').addEventListener('click', () => {
+    app.sound.play('ui_back');
+    $('reset-confirm-box').classList.add('hidden');
+    $('btn-reset-arm').classList.remove('hidden');
+  });
+  $('btn-reset-confirm').addEventListener('click', async () => {
+    await performActiveRunReset();
+  });
+
+  // Developer Hub Events ([SPRINT 1/2/3] Academic & Debug Controls)
+  wireDeveloperHubEvents();
+
+  // First-Time Interactive Parry Tutorial Modal
+  const tutBtn = $('btn-tut-continue');
+  if (tutBtn) {
+    tutBtn.addEventListener('click', () => closeParryTutorialModal(false));
+  }
 
   // Settings Sub-Panel Controls (Audio Sliders, Mute, Fullscreen, Screen Shake, Keybinds)
   $('opt-master-vol').addEventListener('input', (e) => {
@@ -1158,6 +1603,37 @@ function wireHudAndModalEvents() {
     app.settings.sfxVol = Number(e.target.value);
     applySettings();
     saveSettings();
+  });
+  const ambSlider = $('opt-ambience-vol');
+  if (ambSlider) {
+    ambSlider.addEventListener('input', (e) => {
+      app.sound.unlock();
+      app.settings.ambienceVol = Number(e.target.value);
+      applySettings();
+      saveSettings();
+    });
+  }
+  const bgmSlider = $('opt-bgm-vol');
+  if (bgmSlider) {
+    bgmSlider.addEventListener('input', (e) => {
+      app.sound.unlock();
+      app.settings.bgmVol = Number(e.target.value);
+      applySettings();
+      saveSettings();
+    });
+  }
+  const openStudio = () => {
+    app.sound.play('ui_confirm');
+    window.open('/studio/', '_blank', 'noopener');
+  };
+  const btnSettingsStudio = $('btn-settings-open-studio');
+  if (btnSettingsStudio) btnSettingsStudio.addEventListener('click', openStudio);
+  const btnDevStudio = $('btn-dev-open-studio');
+  if (btnDevStudio) btnDevStudio.addEventListener('click', openStudio);
+
+  // Hot-reload Sound Master manifest cleanly whenever returning from /studio/ tab
+  window.addEventListener('focus', () => {
+    app.sound.reloadManifest();
   });
   $('opt-mute').addEventListener('click', () => {
     app.sound.unlock();
@@ -1217,12 +1693,639 @@ function setPauseSubView(subView) {
     app.sound.play('ui_focus');
   }
   app.pauseSubView = subView;
+  app.slotOverwriteConfirmId = null;
   $('pause-view-main').classList.toggle('hidden', subView !== 'main');
+  $('pause-view-slots').classList.toggle('hidden', subView !== 'slots');
+  $('pause-view-guide').classList.toggle('hidden', subView !== 'guide');
   $('pause-view-settings').classList.toggle('hidden', subView !== 'settings');
+  $('pause-view-dev').classList.toggle('hidden', subView !== 'dev');
   if (subView === 'settings') {
     syncSettingsControls();
     renderKeybindsList();
+  } else if (subView === 'guide') {
+    renderGuideBook();
+  } else if (subView === 'slots') {
+    $('reset-confirm-box').classList.add('hidden');
+    $('btn-reset-arm').classList.remove('hidden');
+    $('slots-status-msg').textContent = '';
+    fetchAndRenderSaveSlots();
+  } else if (subView === 'dev') {
+    syncSettingsControls();
+    refreshDeveloperHub();
   }
+}
+
+// ======================== 20-SLOT SAVE / LOAD & FOOTER RESET (PHASE 3.3) ========================
+
+function formatRealTimestamp(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+async function fetchAndRenderSaveSlots() {
+  const list = $('save-slots-list');
+  if (!list) return;
+  try {
+    const resp = await fetch('/api/slots');
+    if (resp.status === 401) {
+      await signOutToLogin('Session expired. Please sign in again.');
+      return;
+    }
+    if (!resp.ok) {
+      showToast('slots-status-msg', 'Failed to load save slots.', true);
+      return;
+    }
+    app.saveSlotsCache = await resp.json();
+    renderSaveSlotsList();
+  } catch (err) {
+    showToast('slots-status-msg', `Network error: ${err.message}`, true);
+  }
+}
+
+function renderSaveSlotsList() {
+  const list = $('save-slots-list');
+  if (!list) return;
+  list.innerHTML = '';
+
+  for (const slot of app.saveSlotsCache) {
+    const slotStr = String(slot.slot_id).padStart(2, '0');
+    const card = document.createElement('div');
+    card.className = `slot-card ${slot.occupied ? 'occupied' : 'empty'}`;
+    const confirmingOverwrite = app.slotOverwriteConfirmId === slot.slot_id;
+
+    const metaHtml = slot.occupied
+      ? `
+        <div class="slot-title-row">
+          <span class="slot-loc">${slot.location_name || 'Mount Fujikasane Forest'}</span>
+          <span class="slot-clock">${slot.ingame_time || '00:00'}</span>
+        </div>
+        <div class="slot-obj">${slot.objective || 'Survive until dawn'}</div>
+        <div class="slot-time">Saved: ${slot.saved_at || '-'}</div>
+      `
+      : `
+        <div class="slot-title-row">
+          <span class="slot-loc">Empty Slot</span>
+        </div>
+        <div class="slot-obj">Available for saving your current Mount Fujikasane run.</div>
+      `;
+
+    const saveLabel = slot.occupied ? (confirmingOverwrite ? 'Confirm Overwrite' : 'Overwrite') : 'Save';
+    const saveClass = confirmingOverwrite ? 'px-btn px-btn-crimson' : 'px-btn px-btn-jade';
+
+    card.innerHTML = `
+      <div class="slot-num">#${slotStr}</div>
+      <div class="slot-meta">${metaHtml}</div>
+      <div class="slot-actions">
+        <button type="button" class="${saveClass}" data-action="save">${saveLabel}</button>
+        <button type="button" class="px-btn px-btn-water" data-action="load" ${slot.occupied ? '' : 'disabled'}>Load</button>
+        <button type="button" class="px-btn" data-action="delete" ${slot.occupied ? '' : 'disabled'}>Delete</button>
+      </div>
+    `;
+
+    card.querySelector('[data-action="save"]').addEventListener('click', async () => {
+      if (slot.occupied && app.slotOverwriteConfirmId !== slot.slot_id) {
+        app.slotOverwriteConfirmId = slot.slot_id;
+        app.sound.play('ui_focus');
+        renderSaveSlotsList();
+        return;
+      }
+      app.slotOverwriteConfirmId = null;
+      await handleSaveSlot(slot.slot_id);
+    });
+    card.querySelector('[data-action="load"]').addEventListener('click', async () => {
+      if (!slot.occupied) return;
+      await handleLoadSlot(slot.slot_id);
+    });
+    card.querySelector('[data-action="delete"]').addEventListener('click', async () => {
+      if (!slot.occupied) return;
+      await handleDeleteSlot(slot.slot_id);
+    });
+
+    list.appendChild(card);
+  }
+}
+
+async function handleSaveSlot(slotId) {
+  if (!app.engine) return;
+  try {
+    app.engine.set_keybinds_json(app.keybinds.exportJson());
+    const state = JSON.parse(app.engine.get_render_state_json());
+    const snapshotJson = app.engine.get_slot_snapshot_json();
+    const hh = String(state.clock_hour).padStart(2, '0');
+    const mm = String(state.clock_min).padStart(2, '0');
+    const resp = await fetch('/api/slots/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slot_id: slotId,
+        location_name: state.location_name || 'Mount Fujikasane Forest',
+        ingame_time: `${hh}:${mm}`,
+        objective: state.objective || 'Survive until dawn',
+        saved_at: formatRealTimestamp(),
+        snapshot_json: snapshotJson,
+      }),
+    });
+    if (resp.status === 401) {
+      await signOutToLogin('Session expired. Please sign in again.');
+      return;
+    }
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      showToast('slots-status-msg', err.error || `Failed to save Slot #${slotId}.`, true);
+      return;
+    }
+    app.sound.play('ui_confirm');
+    showToast('slots-status-msg', `Saved to Slot #${String(slotId).padStart(2, '0')}.`);
+    await fetchAndRenderSaveSlots();
+  } catch (err) {
+    showToast('slots-status-msg', `Network error: ${err.message}`, true);
+  }
+}
+
+async function handleLoadSlot(slotId) {
+  if (!app.engine) return;
+  try {
+    const resp = await fetch('/api/slots/load', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slot_id: slotId }),
+    });
+    if (resp.status === 401) {
+      await signOutToLogin('Session expired. Please sign in again.');
+      return;
+    }
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      showToast('slots-status-msg', err.error || `Failed to load Slot #${slotId}.`, true);
+      return;
+    }
+    const loaded = await resp.json();
+    const ok = app.engine.load_slot_snapshot_json(loaded.snapshot_json);
+    if (!ok) {
+      showToast('slots-status-msg', `Slot #${slotId} snapshot could not be restored.`, true);
+      return;
+    }
+    app.renderer.clearBloodDecals();
+    app.renderer.resetLightning();
+    if (app.focusedSense) {
+      app.focusedSense.cancel();
+      app.focusedSense.target = null;
+    }
+    app.resultShown = false;
+    app.sound.resetFootsteps();
+    app.lastState = JSON.parse(app.engine.get_render_state_json());
+    updateGameHud(app.lastState);
+    app.sound.play('ui_confirm');
+    closePauseModal();
+    showToast('hud-toast', `Loaded Slot #${String(slotId).padStart(2, '0')} (${loaded.location_name} · ${loaded.ingame_time})`);
+  } catch (err) {
+    showToast('slots-status-msg', `Network error: ${err.message}`, true);
+  }
+}
+
+async function handleDeleteSlot(slotId) {
+  try {
+    const resp = await fetch(`/api/slots/${slotId}`, { method: 'DELETE' });
+    if (resp.status === 401) {
+      await signOutToLogin('Session expired. Please sign in again.');
+      return;
+    }
+    if (!resp.ok) {
+      showToast('slots-status-msg', `Failed to delete Slot #${slotId}.`, true);
+      return;
+    }
+    app.sound.play('ui_back');
+    showToast('slots-status-msg', `Cleared Slot #${String(slotId).padStart(2, '0')}.`);
+    await fetchAndRenderSaveSlots();
+  } catch (err) {
+    showToast('slots-status-msg', `Network error: ${err.message}`, true);
+  }
+}
+
+async function performActiveRunReset() {
+  if (!app.engine) return;
+  $('reset-confirm-box').classList.add('hidden');
+  $('btn-reset-arm').classList.remove('hidden');
+  reseedEngineRng();
+  app.engine.reset_new_run();
+  app.renderer.clearBloodDecals();
+  app.renderer.resetLightning();
+  if (app.focusedSense) {
+    app.focusedSense.cancel();
+    app.focusedSense.target = null;
+  }
+  app.resultShown = false;
+  app.teoniDialoguePlayed = false;
+  app.victoryDialoguePlayed = false;
+  app.sound.resetFootsteps();
+  // Sync reset active state to player_saves (20 save slots remain completely untouched!)
+  try {
+    const payload = JSON.parse(app.engine.get_save_payload_json());
+    payload.replace_collections = true;
+    await fetch('/api/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    // Active reset still proceeds cleanly even if offline
+  }
+  app.lastState = JSON.parse(app.engine.get_render_state_json());
+  updateGameHud(app.lastState);
+  app.sound.play('ui_confirm');
+  closePauseModal();
+  showToast('hud-toast', 'Active playthrough reset to 00:00 (Save slots preserved).');
+}
+
+// ======================== DEVELOPER HUB ([SPRINT 1 / 2 / 3] DIAGNOSTICS) ========================
+const WEATHER_NAMES = ['Clear', 'Foggy', 'Rain'];
+
+function wireDeveloperHubEvents() {
+  $('btn-dev-mode').addEventListener('click', () => {
+    app.sound.play('ui_focus');
+    app.settings.developerMode = !app.settings.developerMode;
+    saveSettings();
+    syncSettingsControls();
+    showToast('dev-status-msg', `Developer Mode ${app.settings.developerMode ? 'ON (Bab 4 Vector Bridge Puzzle enabled)' : 'OFF (Normal gameplay)'}.`);
+  });
+
+  $('btn-dev-vectors').addEventListener('click', () => toggleVectorDebug());
+
+  // [SPRINT 2 - BAB 4]: Quest & Bridge Shortcuts
+  $('btn-dev-collect-talismans').addEventListener('click', async () => {
+    if (!app.engine) return;
+    app.engine.dev_collect_all_talismans();
+    app.sound.play('ui_upgrade');
+    refreshDeveloperHub();
+    await saveToSqlite('dev-status-msg');
+  });
+  $('btn-dev-skip-0700').addEventListener('click', () => {
+    if (!app.engine) return;
+    app.engine.dev_skip_to_0700();
+    app.lastState = JSON.parse(app.engine.get_render_state_json());
+    updateGameHud(app.lastState);
+    refreshDeveloperHub();
+    showToast('dev-status-msg', 'Clock jumped to 07:00 — 4 Talismans spawned across the forest.');
+  });
+  const btnSkip1800 = $('btn-dev-skip-1800');
+  if (btnSkip1800) {
+    btnSkip1800.addEventListener('click', () => {
+      if (!app.engine) return;
+      app.engine.dev_skip_to_1800();
+      app.lastState = JSON.parse(app.engine.get_render_state_json());
+      updateGameHud(app.lastState);
+      refreshDeveloperHub();
+      showToast('dev-status-msg', 'Clock jumped to 18:00 — Nightfall Swarm active!');
+    });
+  }
+  const btnMap2Return = $('btn-map2-return');
+  if (btnMap2Return) {
+    btnMap2Return.addEventListener('click', () => {
+      if (!app.engine) return;
+      app.engine.exit_map_2_to_forest();
+      app.sound.play('ui_back');
+    });
+  }
+
+  // [SPRINT 2 - BAB 4]: Vector Bridge Seal Modal events (Developer Mode ON)
+  wireVectorBridgeModalEvents();
+  $('btn-dev-tp-bridge').addEventListener('click', () => {
+    if (!app.engine) return;
+    app.engine.dev_teleport_exit_bridge();
+    app.lastState = JSON.parse(app.engine.get_render_state_json());
+    refreshDeveloperHub();
+    showToast('dev-status-msg', 'Teleported to Exit Bridgehead.');
+  });
+  $('btn-dev-reset-bridge').addEventListener('click', async () => {
+    if (!app.engine) return;
+    app.engine.dev_reset_bridge_seal();
+    app.sound.play('ui_back');
+    refreshDeveloperHub();
+    const payload = JSON.parse(app.engine.get_save_payload_json());
+    payload.replace_collections = true;
+    await fetch('/api/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+    showToast('dev-status-msg', 'Bridge seal and talisman inventory reset.');
+  });
+
+  // [SPRINT 3 - BAB 5]: Weather Markov Controls
+  $('btn-dev-adv-weather').addEventListener('click', async () => {
+    if (!app.engine) return;
+    const w = app.engine.dev_advance_weather();
+    app.sound.play('ui_focus');
+    refreshDeveloperHub();
+    await saveToSqlite('dev-status-msg');
+    showToast('dev-status-msg', `Markov Weather Step -> ${WEATHER_NAMES[w] || 'Clear'} (${w}).`);
+  });
+  $('btn-dev-w-clear').addEventListener('click', async () => {
+    if (!app.engine) return;
+    app.engine.dev_set_weather(0);
+    refreshDeveloperHub();
+    await saveToSqlite('dev-status-msg');
+  });
+  $('btn-dev-w-foggy').addEventListener('click', async () => {
+    if (!app.engine) return;
+    app.engine.dev_set_weather(1);
+    refreshDeveloperHub();
+    await saveToSqlite('dev-status-msg');
+  });
+  $('btn-dev-w-rain').addEventListener('click', async () => {
+    if (!app.engine) return;
+    app.engine.dev_set_weather(2);
+    refreshDeveloperHub();
+    await saveToSqlite('dev-status-msg');
+  });
+
+  // [SPRINT 3 - BAB 5]: Enemy Markov, Stationary, Battle Logs & Hybrid Capture Verifiers
+  $('btn-dev-step-enemy').addEventListener('click', () => {
+    if (!app.engine) return;
+    const step = JSON.parse(app.engine.dev_step_enemy_markov());
+    app.sound.play('ui_focus');
+    refreshDeveloperHub();
+    $('dev-markov-log-out').textContent =
+      `Turn #${step.turn_no}: sampled=${step.enemy_action.toUpperCase()} (P_atk=${(step.prob_attack * 100).toFixed(1)}%, P_def=${(step.prob_defend * 100).toFixed(1)}%)`;
+  });
+  $('btn-dev-stationary').addEventListener('click', () => {
+    if (!app.engine) return;
+    const res = JSON.parse(app.engine.dev_compute_stationary_json());
+    app.sound.play('ui_confirm');
+    $('dev-stationary-out').textContent =
+      `π = [${res.pi[0].toFixed(4)}, ${res.pi[1].toFixed(4)}] · Pπ = [${res.p_pi[0].toFixed(4)}, ${res.p_pi[1].toFixed(4)}] · |Pπ - π| = ${res.max_diff.toExponential(2)}`;
+  });
+  $('btn-dev-log-turn').addEventListener('click', async () => {
+    if (!app.engine) return;
+    const diag = JSON.parse(app.engine.dev_get_diagnostics_json());
+    const turnNo = Math.max(1, diag.dev_battle_turn || 1);
+    const body = JSON.stringify({
+      battle_id: 'dev_markov_duel',
+      turn_no: turnNo,
+      enemy_action: diag.enemy_last_action || 'attack',
+      prob_attack: diag.enemy_probs[0],
+      prob_defend: diag.enemy_probs[1],
+    });
+    try {
+      const r1 = await fetch('/api/battle_logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      const d1 = await r1.json();
+      // Send identical (battle_id, turn_no) a second time to verify UNIQUE constraint idempotency!
+      const r2 = await fetch('/api/battle_logs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+      const d2 = await r2.json();
+      app.sound.play('ui_confirm');
+      $('dev-markov-log-out').textContent =
+        `SQLite battle_logs (battle="dev_markov_duel", turn=${turnNo}): 1st insert=${d1.inserted}, duplicate retry insert=${d2.inserted} (total rows=${d2.total_logs}).`;
+    } catch (err) {
+      showToast('dev-status-msg', `Battle log check failed: ${err.message}`, true);
+    }
+  });
+  $('btn-dev-test-capture').addEventListener('click', async () => {
+    if (!app.engine) return;
+    const highHpOk = app.engine.dev_test_capture_check(1, 60.0, 100.0); // > 50% -> must be FALSE
+    const lowHpOk = app.engine.dev_test_capture_check(1, 45.0, 100.0);  // <= 50% -> must be TRUE
+    let dbMsg = '';
+    if (lowHpOk) {
+      try {
+        const r = await fetch('/api/catches', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ catch_id: 1 }),
+        });
+        const d = await r.json();
+        dbMsg = ` · SQLite player_catches=[${(d.catches || []).join(', ')}]`;
+      } catch {
+        dbMsg = ' · (offline)';
+      }
+    }
+    refreshDeveloperHub();
+    $('dev-markov-log-out').textContent =
+      `Capture Rule Check: HP 60/100 (>50%) -> ${highHpOk ? 'ACCEPTED' : 'REJECTED'} | HP 45/100 (<=50%) -> ${lowHpOk ? 'CAPTURED (id=1)' : 'REJECTED'}${dbMsg}`;
+  });
+
+  // Progression, Boss Teoni, Will Power & Supports Debug
+  $('btn-dev-jump-teoni').addEventListener('click', () => {
+    if (!app.engine) return;
+    app.engine.dev_jump_to_teoni();
+    app.lastState = JSON.parse(app.engine.get_render_state_json());
+    updateGameHud(app.lastState);
+    refreshDeveloperHub();
+    showToast('dev-status-msg', 'Jumped to 05:00 — Boss Teoni spawned.');
+  });
+  $('btn-dev-kill-teoni').addEventListener('click', () => {
+    if (!app.engine) return;
+    const killed = app.engine.dev_kill_active_teoni();
+    app.lastState = JSON.parse(app.engine.get_render_state_json());
+    updateGameHud(app.lastState);
+    refreshDeveloperHub();
+    showToast('dev-status-msg', killed ? 'Active Teoni defeated (+50 Will Power).' : 'No active Teoni found.');
+  });
+  $('btn-dev-wp-plus').addEventListener('click', () => {
+    if (!app.engine) return;
+    app.engine.dev_add_will_power(100);
+    refreshDeveloperHub();
+  });
+  $('btn-dev-wp-1000').addEventListener('click', () => {
+    if (!app.engine) return;
+    app.engine.dev_set_will_power(1000);
+    refreshDeveloperHub();
+  });
+  $('btn-dev-wp-0').addEventListener('click', () => {
+    if (!app.engine) return;
+    app.engine.dev_set_will_power(0);
+    refreshDeveloperHub();
+  });
+  $('btn-dev-toggle-story-sup').addEventListener('click', () => {
+    if (!app.engine) return;
+    const unlocked = app.engine.dev_toggle_story_supports();
+    refreshDeveloperHub();
+    showToast('dev-status-msg', `Support Story Lock: ${unlocked ? 'LIFTED' : 'LOCKED'}.`);
+  });
+  for (const [btnId, supId] of [
+    ['btn-dev-unlock-nezuko', 'nezuko'],
+    ['btn-dev-unlock-zenitsu', 'zenitsu'],
+    ['btn-dev-unlock-inosuke', 'inosuke'],
+  ]) {
+    $(btnId).addEventListener('click', async () => {
+      if (!app.engine) return;
+      app.engine.dev_unlock_support(supId);
+      app.sound.play('level_up');
+      refreshDeveloperHub();
+      renderSupportTab();
+      await saveToSqlite('dev-status-msg');
+    });
+  }
+}
+
+function refreshDeveloperHub() {
+  if (!app.engine) return;
+  const d = JSON.parse(app.engine.dev_get_diagnostics_json());
+
+  // Bab 4 readout + quick live verification of [A B] vs [C D]
+  const tal = d.collected_vectors || [];
+  $('dev-bab4-status').textContent =
+    `Talismans: ${tal.length}/4 [${tal.join(', ')}] · Bridge Seal: ${d.bridge_open ? 'OPEN' : 'SEALED'}`;
+  const ab = JSON.parse(app.engine.solve_basis_coordinates_json('A', 'B'));
+  const cd = JSON.parse(app.engine.solve_basis_coordinates_json('C', 'D'));
+  $('dev-bab4-basis-test').textContent =
+    `basis.rs check -> [A,B]: det=${ab.det}, spans=${ab.spans_plane} | [C,D] for t=(4,2): det=${cd.det}, c=(${cd.c1}, ${cd.c2})`;
+
+  // Bab 5 Weather 3x3 matrix & probabilities
+  const wm = d.weather_matrix;
+  $('dev-weather-matrix').textContent =
+    `        From: Clear  Foggy  Rain\n` +
+    `To Clear  [ ${wm[0][0].toFixed(2)}   ${wm[0][1].toFixed(2)}   ${wm[0][2].toFixed(2)} ]\n` +
+    `To Foggy  [ ${wm[1][0].toFixed(2)}   ${wm[1][1].toFixed(2)}   ${wm[1][2].toFixed(2)} ]\n` +
+    `To Rain   [ ${wm[2][0].toFixed(2)}   ${wm[2][1].toFixed(2)}   ${wm[2][2].toFixed(2)} ]`;
+  const wp = d.weather_next_probs;
+  $('dev-weather-status').textContent =
+    `Current: ${WEATHER_NAMES[d.current_weather] || 'Clear'} (${d.current_weather}) · Next: Clear ${(wp[0] * 100).toFixed(1)}% / Foggy ${(wp[1] * 100).toFixed(1)}% / Rain ${(wp[2] * 100).toFixed(1)}%`;
+
+  // Bab 5 Enemy 2x2 matrix & trajectory x(0) -> x(1) -> x(2)
+  const em = d.enemy_matrix;
+  $('dev-enemy-matrix').textContent =
+    `         From: Attack  Defend\n` +
+    `To Attack  [  ${em[0][0].toFixed(2)}    ${em[0][1].toFixed(2)}  ]\n` +
+    `To Defend  [  ${em[1][0].toFixed(2)}    ${em[1][1].toFixed(2)}  ]`;
+  const histStr = (d.enemy_history || [])
+    .map((v, i) => `x(${i})=[${v[0].toFixed(3)}, ${v[1].toFixed(3)}]`)
+    .join(' -> ');
+  $('dev-enemy-trajectory').textContent =
+    `${histStr} · Last: ${(d.enemy_last_action || 'attack').toUpperCase()}`;
+
+  // Progression & Supports
+  const sups = d.unlocked_supports || [];
+  const catches = d.catches || [];
+  $('dev-prog-status').textContent =
+    `Will Power: ${d.will_power} / 1000 · Story Supports: ${d.story_supports_unlocked ? 'LIFTED' : 'LOCKED'} · Unlocked: [${sups.join(', ')}] · Catches: [${catches.join(', ')}]`;
+}
+
+async function saveToSqliteSilent() {
+  if (!app.engine || app.view !== 'game') return;
+  const now = performance.now();
+  if (app.silentSaveInFlight || now - app.lastSilentSaveMs < 1500) {
+    app.silentSavePending = true;
+    return;
+  }
+  app.silentSaveInFlight = true;
+  app.silentSavePending = false;
+  app.lastSilentSaveMs = now;
+  try {
+    const payload = app.engine.get_save_payload_json();
+    await fetch('/api/save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+    });
+  } catch {
+    // Non-blocking background sync
+  } finally {
+    app.silentSaveInFlight = false;
+    if (app.silentSavePending && app.engine && app.view === 'game') {
+      setTimeout(() => saveToSqliteSilent(), 1500);
+    }
+  }
+}
+
+function openParryTutorialModal(keepHudHidden = false) {
+  if (!app.engine) return;
+  hideInfoTooltip();
+  app.parryTutorialOpen = true;
+  clearHeldInputs();
+  app.engine.set_paused(true);
+  if (keepHudHidden) {
+    const hud = $('hud-layer');
+    if (hud) hud.classList.add('hud-hidden-dialogue');
+  }
+
+  const parryKey = app.keybinds.getPrimaryLabel('blockParry');
+  const k1 = $('tut-parry-key-1');
+  const k2 = $('tut-parry-key-2');
+  const k3 = $('tut-parry-key-3');
+  if (k1) k1.textContent = parryKey;
+  if (k2) k2.textContent = parryKey;
+  if (k3) k3.textContent = parryKey;
+
+  $('parry-tutorial-modal').classList.remove('hidden');
+  app.sound.play('ui_focus');
+}
+
+function closeParryTutorialModal(triggerImmediateParry = false) {
+  if (!app.parryTutorialOpen) return;
+  app.parryTutorialOpen = false;
+  $('parry-tutorial-modal').classList.add('hidden');
+  // Fade in gameplay HUD smoothly now that Opening Monologue + Parry Guide are complete!
+  const hud = $('hud-layer');
+  if (hud && !(app.dialogue && app.dialogue.active)) {
+    hud.classList.remove('hud-hidden-dialogue');
+  }
+  app.sound.play('ui_confirm');
+  if (app.engine && !app.pauseModalOpen && !app.buildModalOpen && !app.bridgeModalOpen && !app.resultShown) {
+    app.engine.set_paused(false);
+    if (triggerImmediateParry) {
+      app.engine.set_guard_state(false, true);
+    }
+  }
+}
+
+function renderGuideBook() {
+  const container = $('guide-book-content');
+  if (!container) return;
+  const kLight = app.keybinds.getPrimaryLabel('lightAttack');
+  const kHeavy = app.keybinds.getPrimaryLabel('heavyAttack');
+  const kDash = app.keybinds.getPrimaryLabel('dash');
+  const kParry = app.keybinds.getPrimaryLabel('blockParry');
+  const kLock = app.keybinds.getPrimaryLabel('lockOn');
+  const kS1 = app.keybinds.getPrimaryLabel('skill1');
+  const kS2 = app.keybinds.getPrimaryLabel('skill2');
+  const kUlt = app.keybinds.getPrimaryLabel('ultimate');
+  const kInt = app.keybinds.getPrimaryLabel('interact');
+  const kChar = app.keybinds.getPrimaryLabel('characterMenu');
+
+  container.innerHTML = `
+    <div class="guide-section">
+      <div class="guide-section-head">1. CONTROLS &amp; COMBAT</div>
+      <div class="guide-controls-grid">
+        <div class="guide-ctrl-row"><span>Light 3-Hit Combo</span><span class="guide-key-pill">${kLight}</span></div>
+        <div class="guide-ctrl-row"><span>Heavy 3-Hit Combo (2.5x)</span><span class="guide-key-pill">${kHeavy}</span></div>
+        <div class="guide-ctrl-row"><span>Dash / Dash-Light / Dash-Heavy</span><span class="guide-key-pill">${kDash} + ${kLight}/${kHeavy}</span></div>
+        <div class="guide-ctrl-row"><span>Parry (Tap) / Block (Hold)</span><span class="guide-key-pill">${kParry}</span></div>
+        <div class="guide-ctrl-row"><span>Lock-On Target Toggle</span><span class="guide-key-pill">${kLock}</span></div>
+        <div class="guide-ctrl-row"><span>Active Breathing Skills</span><span class="guide-key-pill">${kS1} / ${kS2}</span></div>
+        <div class="guide-ctrl-row"><span>Ultimate Art (100% Gauge)</span><span class="guide-key-pill">${kUlt}</span></div>
+        <div class="guide-ctrl-row"><span>Interact / Medicinal Herbs</span><span class="guide-key-pill">${kInt}</span></div>
+        <div class="guide-ctrl-row"><span>Stats &amp; Breathing Skill Tree</span><span class="guide-key-pill">${kChar}</span></div>
+      </div>
+    </div>
+
+    <div class="guide-section">
+      <div class="guide-section-head">2. POSTURE, PARRY VS BLOCK &amp; EXECUTION</div>
+      <ul class="guide-bullets">
+        <li><strong>360° Parry (Tap ${kParry}):</strong> Tap within <strong>0.3s</strong> before any strike lands (including from behind) to take zero damage, restore Posture, and shatter enemy Posture.</li>
+        <li><strong>Block (Hold ${kParry}):</strong> Absorbs HP damage at the cost of Posture. Reaching 0 Posture stuns you for <strong>3 seconds</strong>.</li>
+        <li><strong>Posture Recovery:</strong> Posture begins regenerating slowly after <strong>5 seconds</strong> without attacking, dashing, blocking, or taking hits.</li>
+        <li><strong>Neck-Cutting Execution &amp; Struggle:</strong> Breaking a demon's Posture exposes a crimson Opening Thread for 3s. Press <strong>${kLight}</strong> or <strong>${kHeavy}</strong> to execute—weaker demons are decapitated cleanly; tougher elites &amp; Teoni trigger a blade-clash <strong>Struggle</strong> where rapid clicks win a devastating cleave.</li>
+      </ul>
+    </div>
+
+    <div class="guide-section">
+      <div class="guide-section-head">3. STEALTH RED/GOLD THREAD &amp; ENEMY TYPES</div>
+      <ul class="guide-bullets">
+        <li><strong>Stealth Red-to-Gold Thread:</strong> Approaching unaware demons outside their sight cone reveals a curved Red Thread. Walk cleanly inside the corridor until it turns <strong>Gold</strong>, then strike (<strong>${kLight}/${kHeavy}</strong>) within 1.0s for an instant Stealth Kill. Stepping off-path or casting Skills snaps stealth and alerts the demon.</li>
+        <li><strong>Demon Archetypes &amp; Aggression:</strong> <strong>Swift</strong> demons flank and chain rapid strikes; <strong>Normal</strong> demons balance pressure and spacing; <strong>Brute</strong> demons hit heavy with thick defense. Watch for pinpoint <strong>Red</strong> (normal) and <strong>Orange</strong> (heavy) eye glints in the dark.</li>
+        <li><strong>Purple Strength Aura:</strong> Demons far stronger than Tanjiro radiate an animated dark-purple aura—parry carefully or level up before engaging recklessly.</li>
+      </ul>
+    </div>
+
+    <div class="guide-section">
+      <div class="guide-section-head">4. FOREST SURVIVAL &amp; FINAL SELECTION</div>
+      <ul class="guide-bullets">
+        <li><strong>00:00–06:00 Dawn Cycle:</strong> Every real second advances 1 in-game minute. At <strong>05:00</strong>, <strong>Teoni, the Hand Demon</strong> emerges for a pure 1v1 two-phase duel. Defeat him to unleash sunrise (06:00–07:00).</li>
+        <li><strong>Stay Active (40s Demon Surge):</strong> Avoiding combat for 40 seconds draws a silent ambush pack—Tanjiro will warn you at 30 seconds if you linger idle too long.</li>
+        <li><strong>Herbal Healing:</strong> Gather glowing green Medicinal Herbs scattered through the forest with <strong>${kInt}</strong> to restore 45% Max HP.</li>
+        <li><strong>Sunlight Burns Demons:</strong> Once sunrise breaks at <strong>06:00</strong>, surviving lesser demons ignite in sunlight and cannot attack.</li>
+      </ul>
+    </div>
+  `;
 }
 
 function renderKeybindsList() {
@@ -1335,15 +2438,28 @@ function openPauseModal(subView = 'main') {
   clearHeldInputs();
   app.engine.set_paused(true);
   $('pause-msg').textContent = '';
-  $('btn-pause-vectors').classList.toggle('active', Boolean(app.renderer && app.renderer.showVectors));
   $('pause-modal').classList.remove('hidden');
   setPauseSubView(subView);
   app.sound.play('ui_focus');
 }
 
+function openQuitConfirmModal() {
+  app.quitConfirmOpen = true;
+  $('quit-confirm-modal').classList.remove('hidden');
+  app.sound.play('ui_focus');
+}
+
+function closeQuitConfirmModal(silent = false) {
+  if (!app.quitConfirmOpen) return;
+  app.quitConfirmOpen = false;
+  $('quit-confirm-modal').classList.add('hidden');
+  if (!silent) app.sound.play('ui_back');
+}
+
 function closePauseModal() {
   cancelRebind();
   hideInfoTooltip();
+  closeQuitConfirmModal(true);
   app.pauseModalOpen = false;
   $('pause-modal').classList.add('hidden');
   app.sound.play('ui_back');
@@ -1352,13 +2468,151 @@ function closePauseModal() {
   }
 }
 
+function openVectorBridgeModal() {
+  if (!app.engine || app.bridgeModalOpen) return;
+  clearHeldInputs();
+  if (app.focusedSense && app.focusedSense.isChanneling()) {
+    app.focusedSense.cancel();
+    app.engine.set_focused_sense_active(false);
+  }
+  app.bridgeModalOpen = true;
+  app.engine.set_paused(true);
+
+  const st = app.lastState || JSON.parse(app.engine.get_render_state_json());
+  const collected = Array.isArray(st.collected_vectors) ? st.collected_vectors : [];
+  const col1 = $('vb-col1');
+  const col2 = $('vb-col2');
+  const optionsHtml = collected
+    .filter((id) => VECTOR_CATALOG[id])
+    .map((id) => `<option value="${id}">${VECTOR_CATALOG[id].label}</option>`)
+    .join('');
+  col1.innerHTML = optionsHtml;
+  col2.innerHTML = optionsHtml;
+  if (collected.includes('C') && collected.includes('D')) {
+    col1.value = 'C';
+    col2.value = 'D';
+  } else if (collected.length >= 2) {
+    col1.value = collected[0];
+    col2.value = collected[1];
+  }
+  $('vb-c1').value = '';
+  $('vb-c2').value = '';
+  $('vb-status').textContent = '';
+
+  updateVectorBridgePreview();
+  $('vector-bridge-modal').classList.remove('hidden');
+  app.sound.play('ui_confirm');
+}
+
+function closeVectorBridgeModal(silent = false) {
+  if (!app.bridgeModalOpen) return;
+  app.bridgeModalOpen = false;
+  $('vector-bridge-modal').classList.add('hidden');
+  if (app.engine && !app.pauseModalOpen && !app.buildModalOpen && !app.resultShown) {
+    app.engine.set_paused(false);
+  }
+  if (!silent) app.sound.play('ui_back');
+}
+
+function updateVectorBridgePreview() {
+  if (!app.engine) return;
+  const idA = $('vb-col1').value;
+  const idB = $('vb-col2').value;
+  const a = VECTOR_CATALOG[idA] || null;
+  const b = VECTOR_CATALOG[idB] || null;
+  const pill = $('vb-basis-pill');
+  const c1El = $('vb-c1');
+  const c2El = $('vb-c2');
+  const applyBtn = $('btn-vb-apply');
+
+  if (!a || !b || idA === idB) {
+    pill.textContent = 'Select two distinct talisman vectors as columns [v₁ v₂].';
+    pill.className = 'vb-basis-pill invalid';
+    c1El.disabled = true;
+    c2El.disabled = true;
+    applyBtn.disabled = true;
+    drawVectorPreview($('vb-preview-svg'), $('vb-preview-caption'), a, b, NaN, NaN, false);
+    return;
+  }
+
+  const evalRes = JSON.parse(app.engine.solve_basis_coordinates_json(idA, idB));
+  const valid = Boolean(evalRes.spans_plane);
+  const det = Number(evalRes.det || 0);
+
+  if (!valid) {
+    pill.textContent = `det([${idA} ${idB}]) = ${det.toFixed(2)} — Linearly Dependent! Cannot span ℝ².`;
+    pill.className = 'vb-basis-pill invalid';
+    c1El.disabled = true;
+    c2El.disabled = true;
+    applyBtn.disabled = true;
+    drawVectorPreview($('vb-preview-svg'), $('vb-preview-caption'), a, b, NaN, NaN, true);
+    return;
+  }
+
+  pill.textContent = `det([${idA} ${idB}]) = ${det.toFixed(2)} ≠ 0 — Valid Basis of ℝ²! Solve for (4, 2).`;
+  pill.className = 'vb-basis-pill valid';
+  c1El.disabled = false;
+  c2El.disabled = false;
+  applyBtn.disabled = false;
+
+  const c1 = c1El.value.trim() === '' ? NaN : Number(c1El.value);
+  const c2 = c2El.value.trim() === '' ? NaN : Number(c2El.value);
+  drawVectorPreview($('vb-preview-svg'), $('vb-preview-caption'), a, b, c1, c2, false);
+}
+
+function wireVectorBridgeModalEvents() {
+  const modal = $('vector-bridge-modal');
+  if (!modal) return;
+  $('vb-col1').addEventListener('change', () => {
+    $('vb-status').textContent = '';
+    updateVectorBridgePreview();
+  });
+  $('vb-col2').addEventListener('change', () => {
+    $('vb-status').textContent = '';
+    updateVectorBridgePreview();
+  });
+  $('vb-c1').addEventListener('input', updateVectorBridgePreview);
+  $('vb-c2').addEventListener('input', updateVectorBridgePreview);
+  $('btn-vb-cancel').addEventListener('click', () => closeVectorBridgeModal());
+  $('btn-vb-apply').addEventListener('click', async () => {
+    if (!app.engine) return;
+    const idA = $('vb-col1').value;
+    const idB = $('vb-col2').value;
+    const c1 = Number($('vb-c1').value);
+    const c2 = Number($('vb-c2').value);
+    if (!Number.isFinite(c1) || !Number.isFinite(c2)) {
+      $('vb-status').textContent = 'Enter valid numbers for both c₁ and c₂.';
+      app.sound.play('ui_back');
+      return;
+    }
+    const res = JSON.parse(app.engine.try_open_exit_bridge(idA, idB, c1, c2));
+    $('vb-status').textContent = res.message || '';
+    if (res.ok) {
+      closeVectorBridgeModal(true);
+      showToast('hud-toast', 'Vector seal solved! The mystical fog parts.');
+      await saveToSqlite('hud-toast');
+    } else {
+      app.sound.play('ui_back');
+    }
+  });
+}
+
 function closeAllModals(silent = false) {
   cancelRebind();
   hideInfoTooltip();
   app.buildModalOpen = false;
   app.pauseModalOpen = false;
+  app.quitConfirmOpen = false;
+  app.parryTutorialOpen = false;
+  app.bridgeModalOpen = false;
   $('build-modal').classList.add('hidden');
   $('pause-modal').classList.add('hidden');
+  const quitModal = $('quit-confirm-modal');
+  if (quitModal) quitModal.classList.add('hidden');
+  const tutModal = $('parry-tutorial-modal');
+  if (tutModal) tutModal.classList.add('hidden');
+  const vbModal = $('vector-bridge-modal');
+  if (vbModal) vbModal.classList.add('hidden');
   $('result-modal').classList.add('hidden');
   if (app.engine) app.engine.set_paused(false);
   if (!silent) app.sound.play('ui_back');
@@ -1647,30 +2901,65 @@ function renderSkillTreeTab(state) {
   }
 }
 
-// ======================== TAB 3: SUPPORT CORPS (GRAYSCALE PORTRAITS + CENTERED PADLOCK) ========================
+// ======================== TAB 3: SUPPORT CORPS (WILL POWER METER + STORY-LOCKED / 1000 WP UNLOCK) ========================
 function renderSupportTab() {
   const grid = $('support-grid');
   if (!grid) return;
   grid.innerHTML = '';
 
+  const st = app.lastState || {};
+  const willPower = Math.max(0, Math.min(1000, Number(st.will_power || 0)));
+  const storyLifted = Boolean(st.story_supports_unlocked);
+  const wpVal = $('support-willpower-val');
+  const wpFill = $('support-willpower-fill');
+  if (wpVal) wpVal.textContent = `${willPower} / 1000`;
+  if (wpFill) wpFill.style.width = `${(willPower / 10).toFixed(1)}%`;
+
+  const unlockedSet = new Set(Array.isArray(st.unlocked_supports) ? st.unlocked_supports : []);
+
   for (const sup of SUPPORT_CORPS_PLACEHOLDERS) {
+    const isUnlocked = unlockedSet.has(sup.id);
     const col = document.createElement('div');
-    col.className = 'support-col';
+    col.className = `support-col ${isUnlocked ? 'unlocked' : ''}`;
     const portUrl = app.assets.getSupportPortraitUrl(sup.id);
+
+    let actionHtml = '';
+    if (isUnlocked) {
+      actionHtml = `<div class="sup-status-tag unlocked">UNLOCKED</div>`;
+    } else if (!storyLifted) {
+      actionHtml = `<div class="sup-status-tag">STORY LOCKED</div>`;
+    } else {
+      const canAfford = willPower >= 1000;
+      actionHtml = `<button type="button" class="px-btn ${canAfford ? 'px-btn-jade' : ''} sup-unlock-btn" ${canAfford ? '' : 'disabled'}>Unlock (1000 Will Power)</button>`;
+    }
+
     col.innerHTML = `
       <div class="sup-portrait-box">
-        <img class="sup-portrait-img" src="${portUrl}" alt="${sup.name}" />
-        <div class="sup-lock-overlay" aria-label="Locked">
-          <svg viewBox="0 0 16 16"><use href="#ico-lock" /></svg>
-        </div>
+        <img class="sup-portrait-img ${isUnlocked ? 'unlocked' : ''}" src="${portUrl}" alt="${sup.name}" />
+        ${isUnlocked ? '' : `<div class="sup-lock-overlay" aria-label="Locked"><svg viewBox="0 0 16 16"><use href="#ico-lock" /></svg></div>`}
       </div>
       <div class="sup-title-row">
         <span class="sup-name">${sup.name}</span>
         <button type="button" class="info-badge" aria-label="${sup.name} info">i</button>
       </div>
       <div class="sup-art">${sup.art}</div>
+      ${actionHtml}
     `;
     bindInfoTooltip(col.querySelector('.info-badge'), sup.desc, `${sup.energy} · Cooldown ${sup.cooldown}`);
+    const unlockBtn = col.querySelector('.sup-unlock-btn');
+    if (unlockBtn) {
+      unlockBtn.addEventListener('click', async () => {
+        if (!app.engine) return;
+        if (app.engine.unlock_support_with_will_power(sup.id)) {
+          app.lastState = JSON.parse(app.engine.get_render_state_json());
+          app.sound.play('level_up');
+          renderSupportTab();
+          refreshDeveloperHub();
+          await saveToSqliteSilent();
+          showToast('hud-toast', `${sup.name} joined Support Corps! (Will Power reset to 0)`);
+        }
+      });
+    }
     grid.appendChild(col);
   }
 }

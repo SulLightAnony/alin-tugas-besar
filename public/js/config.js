@@ -50,10 +50,10 @@ export const STATS_META = [
     name: 'Footwork',
     sub: 'Agility (AGI)',
     accent: '#98c362',
-    desc: 'Increases movement speed, combo cadence, Breathing Dash velocity, and dash invulnerability frames.',
+    desc: 'Increases combo cadence, Breathing Dash velocity, and dash invulnerability frames.',
     metrics: (pts) => [
       ['AGI', `${12 + pts * 3}`],
-      ['MOVE', `${(98 + pts * 6.5).toFixed(0)}px/s`],
+      ['DASH', `${(275 + pts * 14).toFixed(0)}px/s`],
       ['IFRAME', `${(0.24 + pts * 0.015).toFixed(2)}s`],
     ],
   },

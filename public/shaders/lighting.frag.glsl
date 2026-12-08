@@ -10,7 +10,10 @@ uniform vec2 u_camPos;
 uniform vec2 u_viewSize;
 uniform vec2 u_worldSize;
 uniform float u_dawnProgress;
+uniform float u_weatherRain;
 uniform float u_time;
+uniform float u_lightningAmt;
+uniform vec3 u_lightningColor;
 
 #define MAX_LIGHTS 20
 uniform int u_lightCount;
@@ -86,7 +89,10 @@ void main() {
   vec2 worldPos = u_camPos + screenTopDown * u_viewSize;
 
   // Darker Night -> Burnt Orange -> Warm Amber -> Soft Golden Morning ambient
-  vec3 ambient = computeAmbientRamp(u_dawnProgress);
+  // Phase 2.5: Daytime Rain shifts ambient to darker cool overcast slate-gray!
+  vec3 clearAmbient = computeAmbientRamp(u_dawnProgress);
+  vec3 overcastRainAmbient = mix(vec3(0.08, 0.11, 0.18), vec3(0.46, 0.50, 0.56), u_dawnProgress);
+  vec3 ambient = mix(clearAmbient, overcastRainAmbient, clamp(u_weatherRain * (0.25 + 0.75 * u_dawnProgress), 0.0, 1.0));
 
   // Directional moonlight -> sunrise angle shifts smoothly across the forest floor
   vec2 skyDir = normalize(mix(vec2(-0.55, -0.83), vec2(0.76, -0.65), u_dawnProgress));
@@ -94,6 +100,15 @@ void main() {
   float dapple = 0.93 + 0.07 * sin(worldPos.x * 0.022 + worldPos.y * 0.014 + u_time * 0.42);
 
   vec3 lightAccum = ambient * mix(0.58, 1.0, dirShadow) * dapple;
+
+  // Rain lightning flash illumination: casts crisp sky-angled forest shadows through trees & buildings!
+  if (u_lightningAmt > 0.005) {
+    vec2 stormDir = normalize(vec2(-0.38, -0.92));
+    float stormShadow = computeDirectionalShadow(worldPos, stormDir);
+    float skySlope = 1.0 - screenTopDown.y * 0.28;
+    vec3 stormLight = u_lightningColor * (u_lightningAmt * mix(0.28, 1.12, stormShadow) * skySlope);
+    lightAccum += stormLight;
+  }
 
   // Accumulate dynamic point lights (Stone/Wisteria Lanterns, Hinokami fire, slashes, brief yellow Parry Flashes)
   // Note: Tanjiro emits ZERO default light at night!
@@ -115,6 +130,11 @@ void main() {
     }
   }
 
-  vec3 lit = base.rgb * clamp(lightAccum, vec3(0.05), vec3(1.85));
+  // Phase 2.6: Soft highlight shoulder compression so lantern lights illuminate Tanjiro/demons warmly
+  // without ever blowing out or washing out character sprites!
+  vec3 softLight = max(lightAccum, vec3(0.05));
+  vec3 excess = max(softLight - vec3(0.92), vec3(0.0));
+  vec3 balancedLight = min(softLight, vec3(0.92)) + excess / (vec3(1.0) + excess * 1.15);
+  vec3 lit = base.rgb * clamp(balancedLight, vec3(0.05), vec3(1.32));
   outColor = vec4(lit, 1.0);
 }

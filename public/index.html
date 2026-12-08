@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link
-    href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Silkscreen:wght@400;700&family=VT323&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap"
     rel="stylesheet"
   />
   <link rel="stylesheet" href="css/style.css" />
@@ -61,6 +61,11 @@
       <symbol id="ico-alert" viewBox="0 0 16 16" shape-rendering="crispEdges">
         <path fill="currentColor" d="M7 1h2v2h2v2h2v2h2v2h-2v2h-2v2H9v2H7v-2H5v-2H3V9H1V7h2V5h2V3h2V1z" />
         <path fill="#141110" d="M7 4h2v5H7V4zm0 6h2v2H7v-2z" />
+      </symbol>
+
+      <!-- 16x16 Pixel Nichirin Sword -->
+      <symbol id="ico-sword" viewBox="0 0 16 16" shape-rendering="crispEdges">
+        <path fill="currentColor" d="M12 1h3v3h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v1h1v1H8v1H7v-1H6v1H5v1H4v1H2v-2h1v-1h1v-1h1v-1H4V9h1V8h1v1h1V8h1V7h1V6h1V5h1V4h1V3h1V1z" />
       </symbol>
     </defs>
   </svg>
@@ -159,6 +164,7 @@
             </div>
 
             <div id="hud-objective" class="hud-objective-line">Survive until dawn</div>
+            <div id="hud-sense-hint" class="hud-sense-hint hidden">Press (T) to Focus your Sense.</div>
           </div>
 
           <!-- Top-Right Corner: ONLY minimal Save and Pause/Menu triggers -->
@@ -186,6 +192,12 @@
         </div>
         <div id="boss-banner" class="boss-banner hidden">
           TEONI, THE HAND DEMON EMERGES
+        </div>
+        <div id="teoni-save-banner" class="teoni-save-banner hidden">
+          Teoni defeated — consider saving your progress [ESC]
+        </div>
+        <div id="map2-return-wrap" class="map2-return-wrap hidden">
+          <button id="btn-map2-return" type="button" class="px-btn px-btn-jade">Return to Mount Fujikasane Forest</button>
         </div>
 
         <!-- Teoni Boss HP & Posture Bar (visible only during Boss Battle) -->
@@ -275,7 +287,6 @@
           </div>
           <div class="dlg-portrait-wrap">
             <img id="dlg-portrait" class="dlg-portrait" alt="Character Portrait" />
-            <span id="dlg-emotion" class="dlg-emotion-tag">NEUTRAL</span>
           </div>
           <div class="dlg-main">
             <div class="dlg-head">
@@ -330,13 +341,25 @@
         </div>
 
         <div id="tab-support" class="hidden">
+          <div class="willpower-bar-card">
+            <div class="wp-head">
+              <div class="wp-title-group">
+                <span class="wp-label">WILL POWER</span>
+                <button type="button" id="wp-info-badge" class="info-badge" aria-label="Will Power info">i</button>
+              </div>
+              <span id="support-willpower-val" class="wp-val">0 / 1000</span>
+            </div>
+            <div class="sleek-track wp-track">
+              <div id="support-willpower-fill" class="sleek-fill wp-fill" style="width:0%"></div>
+            </div>
+          </div>
           <div id="support-grid" class="support-ledger"></div>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- ======================== 4. PAUSE & SETTINGS MODAL (ESC / P — Section 4.3) ======================== -->
+  <!-- ======================== 4. PAUSE, SAVE/LOAD/RESET, SETTINGS & DEVELOPER MODAL (ESC / P) ======================== -->
   <div id="pause-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pause-modal-title">
     <div class="modal-frame pause-frame px-panel">
       <div class="ichimatsu-strip"></div>
@@ -345,32 +368,159 @@
           <svg class="px-ico accent-brass" width="16" height="16"><use href="#ico-pause" /></svg>
           <h2 id="pause-modal-title">PAUSED</h2>
         </div>
-        <!-- Top-Right Modal Slot: Show Vectors Toggle (moved from HUD — replaces duplicate Resume button!) -->
-        <button id="btn-pause-vectors" type="button" class="px-btn pause-vec-btn" title="Toggle Linear Algebra Chapter 3 Vector Telemetry">
-          <svg class="px-ico-sm" width="12" height="12"><use href="#ico-vector" /></svg>
-          <span>Show Vectors</span>
-        </button>
+        <!-- Show Vectors removed from top-right Pause header and consolidated inside Developer Hub -->
       </div>
 
       <div class="modal-body custom-scroll">
-        <!-- Main Pause View: Exact 4 Menu Options (Resume, Restart, Settings, Save and Quit) -->
+        <!-- Main Pause View: Resume, Save / Load, Guide Book, Settings, Developer, Quit -->
         <div id="pause-view-main" class="pause-stack">
           <button id="btn-resume" type="button" class="px-btn px-btn-jade">
             <svg class="px-ico-sm" width="12" height="12"><use href="#ico-cursor" /></svg>
             <span>Resume</span>
           </button>
-          <button id="btn-pause-restart" type="button" class="px-btn">
-            <span>Restart</span>
+          <button id="btn-pause-slots" type="button" class="px-btn px-btn-brass">
+            <svg class="px-ico" width="16" height="16"><use href="#ico-save" /></svg>
+            <span>Save / Load</span>
+          </button>
+          <button id="btn-pause-guide" type="button" class="px-btn">
+            <svg class="px-ico" width="16" height="16"><use href="#ico-scroll" /></svg>
+            <span>Guide Book</span>
           </button>
           <button id="btn-pause-settings" type="button" class="px-btn px-btn-water">
             <svg class="px-ico" width="16" height="16"><use href="#ico-gear" /></svg>
             <span>Settings</span>
           </button>
-          <button id="btn-pause-logout" type="button" class="px-btn px-btn-brass">
-            <svg class="px-ico" width="16" height="16"><use href="#ico-save" /></svg>
-            <span>Save and Quit</span>
+          <button id="btn-pause-dev" type="button" class="px-btn">
+            <svg class="px-ico-sm" width="12" height="12"><use href="#ico-vector" /></svg>
+            <span>Developer</span>
+          </button>
+          <button id="btn-pause-logout" type="button" class="px-btn px-btn-crimson">
+            <span>Quit</span>
           </button>
           <div id="pause-msg" class="status-msg"></div>
+        </div>
+
+        <!-- Save & Load Sub-Panel (20 Slots directly + Footer Reset button) -->
+        <div id="pause-view-slots" class="slots-panel hidden">
+          <div class="settings-top-row">
+            <button id="btn-slots-back" type="button" class="px-btn">Back</button>
+            <span class="settings-section-title">SAVE / LOAD</span>
+          </div>
+
+          <div id="slots-tab-list" class="slots-tab-body">
+            <div id="slots-status-msg" class="status-msg"></div>
+            <div id="save-slots-list" class="save-slots-list custom-scroll"></div>
+          </div>
+
+          <div class="slots-footer">
+            <button id="btn-reset-arm" type="button" class="px-btn px-btn-crimson">Reset</button>
+            <div id="reset-confirm-box" class="reset-confirm-box hidden">
+              <span class="reset-warn-txt">Reset active run?</span>
+              <button id="btn-reset-cancel" type="button" class="px-btn">Cancel</button>
+              <button id="btn-reset-confirm" type="button" class="px-btn px-btn-crimson">Confirm</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Developer Hub Sub-Panel (All Academic Bab 3 / Bab 4 / Bab 5 & Debug Controls) -->
+        <div id="pause-view-dev" class="dev-panel hidden">
+          <div class="settings-top-row">
+            <button id="btn-dev-back" type="button" class="px-btn">Back</button>
+            <span class="settings-section-title">DEVELOPER HUB</span>
+          </div>
+
+          <!-- 1. Developer Mode & Bab 3 Visuals -->
+          <div class="settings-group">
+            <div class="settings-subhead">CORE MODE &amp; BAB 3 VECTOR TELEMETRY</div>
+            <div class="setting-row">
+              <div>
+                <label for="btn-dev-mode">Developer Mode (Bab 4 Vector Bridge Puzzle)</label>
+                <div class="dev-hint">ON: Exit Bridge launches Vector Basis Math Puzzle. OFF: Dispels fog directly with 4 talismans.</div>
+              </div>
+              <button id="btn-dev-mode" type="button" class="px-btn setting-toggle-btn">OFF</button>
+            </div>
+            <div class="setting-row">
+              <label for="btn-dev-vectors">[SPRINT 1 - BAB 3] Show Vectors Overlay (V / F3)</label>
+              <button id="btn-dev-vectors" type="button" class="px-btn setting-toggle-btn">OFF</button>
+            </div>
+            <div class="setting-row">
+              <div>
+                <label for="btn-dev-open-studio">Demon Slayer Studio — Sound Master</label>
+                <div class="dev-hint">Open the local audio workstation at /studio/ in a new tab to trim, layer, and save SFX &amp; ambience.</div>
+              </div>
+              <button id="btn-dev-open-studio" type="button" class="px-btn px-btn-water">Open Studio</button>
+            </div>
+          </div>
+
+          <!-- 2. Bab 4 Quest & Bridge Shortcuts -->
+          <div class="settings-group">
+            <div class="settings-subhead">[SPRINT 2 - BAB 4] VECTOR TALISMANS &amp; EXIT BRIDGE</div>
+            <div id="dev-bab4-status" class="dev-readout">Talismans: 0/4 [] · Bridge Seal: SEALED</div>
+            <div class="dev-btn-grid">
+              <button id="btn-dev-collect-talismans" type="button" class="px-btn px-btn-jade">Collect All 4 Talismans</button>
+              <button id="btn-dev-skip-0700" type="button" class="px-btn px-btn-brass">Skip to 07:00 (Talisman Quest)</button>
+              <button id="btn-dev-skip-1800" type="button" class="px-btn px-btn-crimson">Skip to 18:00 (Swarm Test)</button>
+              <button id="btn-dev-tp-bridge" type="button" class="px-btn px-btn-water">Teleport to Exit Bridge</button>
+              <button id="btn-dev-reset-bridge" type="button" class="px-btn">Reset Bridge Seal</button>
+            </div>
+            <div id="dev-bab4-basis-test" class="dev-readout muted"></div>
+          </div>
+
+          <!-- 3. Bab 5 Weather Markov Panel -->
+          <div class="settings-group">
+            <div class="settings-subhead">[SPRINT 3 - BAB 5] WEATHER MARKOV CHAIN (3×3)</div>
+            <div id="dev-weather-matrix" class="dev-matrix-box"></div>
+            <div id="dev-weather-status" class="dev-readout">Current: Clear (0) · Next: Clear 70% / Foggy 25% / Rain 5%</div>
+            <div class="dev-btn-grid">
+              <button id="btn-dev-adv-weather" type="button" class="px-btn px-btn-water">Advance Weather (Markov Step)</button>
+              <button id="btn-dev-w-clear" type="button" class="px-btn">Set Clear</button>
+              <button id="btn-dev-w-foggy" type="button" class="px-btn">Set Foggy</button>
+              <button id="btn-dev-w-rain" type="button" class="px-btn">Set Rain</button>
+            </div>
+          </div>
+
+          <!-- 4. Bab 5 Enemy Markov & Capture Panel -->
+          <div class="settings-group">
+            <div class="settings-subhead">[SPRINT 3 - BAB 5] ENEMY MARKOV (2×2), BATTLE LOGS &amp; CAPTURE</div>
+            <div id="dev-enemy-matrix" class="dev-matrix-box"></div>
+            <div id="dev-enemy-trajectory" class="dev-readout">x(0) = [1.000, 0.000]</div>
+            <div id="dev-stationary-out" class="dev-readout muted">Click "Compute Stationary" to verify Pπ = π</div>
+            <div class="dev-btn-grid">
+              <button id="btn-dev-step-enemy" type="button" class="px-btn px-btn-water">Step Enemy Turn</button>
+              <button id="btn-dev-stationary" type="button" class="px-btn px-btn-brass">Compute Stationary (Pπ = π)</button>
+              <button id="btn-dev-log-turn" type="button" class="px-btn">Log Test Battle Turn</button>
+              <button id="btn-dev-test-capture" type="button" class="px-btn px-btn-jade">Test Capture (HP&gt;50% vs ≤50%)</button>
+            </div>
+            <div id="dev-markov-log-out" class="dev-readout muted"></div>
+          </div>
+
+          <!-- 5. Progression & Support Debug -->
+          <div class="settings-group">
+            <div class="settings-subhead">PROGRESSION, BOSS TEONI, WILL POWER &amp; SUPPORTS</div>
+            <div id="dev-prog-status" class="dev-readout">Will Power: 0 / 1000 · Story Supports: LOCKED</div>
+            <div class="dev-btn-grid">
+              <button id="btn-dev-jump-teoni" type="button" class="px-btn px-btn-crimson">Jump to Teoni (05:00)</button>
+              <button id="btn-dev-kill-teoni" type="button" class="px-btn">Kill Active Teoni</button>
+              <button id="btn-dev-wp-plus" type="button" class="px-btn px-btn-jade">Will Power +100</button>
+              <button id="btn-dev-wp-1000" type="button" class="px-btn px-btn-brass">Will Power = 1000</button>
+              <button id="btn-dev-wp-0" type="button" class="px-btn">Will Power = 0</button>
+              <button id="btn-dev-toggle-story-sup" type="button" class="px-btn px-btn-water">Toggle Story-Unlock Supports</button>
+              <button id="btn-dev-unlock-nezuko" type="button" class="px-btn">Unlock Nezuko</button>
+              <button id="btn-dev-unlock-zenitsu" type="button" class="px-btn">Unlock Zenitsu</button>
+              <button id="btn-dev-unlock-inosuke" type="button" class="px-btn">Unlock Inosuke</button>
+            </div>
+          </div>
+
+          <div id="dev-status-msg" class="status-msg"></div>
+        </div>
+
+        <!-- Guide Book Reference Sub-Panel -->
+        <div id="pause-view-guide" class="guide-panel hidden">
+          <div class="settings-top-row">
+            <button id="btn-guide-back" type="button" class="px-btn">Back</button>
+            <span class="settings-section-title">SLAYER GUIDE BOOK</span>
+          </div>
+          <div id="guide-book-content" class="guide-book-content"></div>
         </div>
 
         <!-- Settings Sub-Panel: Audio Sliders, Fullscreen, Display/VFX & Keybinds (Main + Alt) -->
@@ -397,8 +547,26 @@
               </div>
             </div>
             <div class="setting-row">
+              <label for="opt-ambience-vol">Ambience Volume</label>
+              <div class="slider-wrap">
+                <input id="opt-ambience-vol" type="range" min="0" max="100" value="70" class="custom-slider" />
+                <span id="opt-ambience-val" class="setting-val">70%</span>
+              </div>
+            </div>
+            <div class="setting-row">
+              <label for="opt-bgm-vol">Music / BGM Volume</label>
+              <div class="slider-wrap">
+                <input id="opt-bgm-vol" type="range" min="0" max="100" value="70" class="custom-slider" />
+                <span id="opt-bgm-val" class="setting-val">70%</span>
+              </div>
+            </div>
+            <div class="setting-row">
               <label for="opt-mute">Mute All Audio</label>
               <button id="opt-mute" type="button" class="px-btn setting-toggle-btn">OFF</button>
+            </div>
+            <div class="setting-row">
+              <label for="btn-settings-open-studio">Sound Master Studio</label>
+              <button id="btn-settings-open-studio" type="button" class="px-btn px-btn-water">Open Studio</button>
             </div>
           </div>
 
@@ -432,7 +600,133 @@
     </div>
   </div>
 
-  <!-- ======================== 5. FALLEN / RUN SUMMARY MODAL ======================== -->
+  <!-- ======================== 4B. QUIT CONFIRMATION MODAL ======================== -->
+  <div id="quit-confirm-modal" class="modal-backdrop quit-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="quit-confirm-title">
+    <div class="modal-frame compact px-panel">
+      <div class="ichimatsu-strip"></div>
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <svg class="px-ico accent-crimson" width="16" height="16"><use href="#ico-alert" /></svg>
+          <h2 id="quit-confirm-title">QUIT GAME</h2>
+        </div>
+      </div>
+      <div class="modal-body">
+        <p class="quit-confirm-msg">Make sure to save your progress before quitting the game!</p>
+        <div class="quit-confirm-actions">
+          <button id="btn-quit-cancel" type="button" class="px-btn">Cancel</button>
+          <button id="btn-quit-confirm" type="button" class="px-btn px-btn-crimson">Confirm</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== 5. FIRST-TIME PARRY TUTORIAL MODAL ======================== -->
+  <div id="parry-tutorial-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="parry-tut-title">
+    <div class="modal-frame tutorial-frame px-panel">
+      <div class="ichimatsu-strip"></div>
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <svg class="px-ico accent-brass" width="16" height="16"><use href="#ico-sword" /></svg>
+          <h2 id="parry-tut-title">COMBAT BASICS — PARRY &amp; POSTURE</h2>
+        </div>
+        <span class="tut-badge">COMBAT BRIEFING</span>
+      </div>
+      <div class="modal-body custom-scroll">
+        <div class="tutorial-card-list">
+          <div class="tutorial-card is-parry">
+            <div class="tut-card-head">
+              <span class="tut-card-title">PARRY</span>
+              <span class="tut-key-pill">TAP <strong id="tut-parry-key-1">F</strong></span>
+            </div>
+            <p class="tut-card-text">
+              Tap right before an enemy's strike lands (<strong>0.3s window</strong>, works from any 360° direction) to take <strong>zero damage</strong>, restore your Posture, and inflict heavy Posture damage on the demon.
+            </p>
+          </div>
+          <div class="tutorial-card is-block">
+            <div class="tut-card-head">
+              <span class="tut-card-title">BLOCK</span>
+              <span class="tut-key-pill">HOLD <strong id="tut-parry-key-2">F</strong></span>
+            </div>
+            <p class="tut-card-text">
+              Blocks HP damage, but drains your <strong>Posture</strong> bar. If your Posture breaks, you are stunned for <strong>3 seconds</strong>.
+            </p>
+          </div>
+          <div class="tutorial-card is-posture">
+            <div class="tut-card-head">
+              <span class="tut-card-title">POSTURE &amp; RED THREAD</span>
+              <span class="tut-key-pill">5s RECOVERY</span>
+            </div>
+            <p class="tut-card-text">
+              Posture recovers slowly after <strong>5 seconds</strong> without attacking, dashing, blocking, or taking hits. Breaking a demon's Posture exposes the <strong>Red Thread</strong> for a devastating Execution.
+            </p>
+          </div>
+        </div>
+        <div class="tut-actions">
+          <button id="btn-tut-continue" type="button" class="px-btn px-btn-jade">
+            <span>Enter the Forest — Ready to Parry [<strong id="tut-parry-key-3">F</strong>]</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== 5B. [SPRINT 2 - BAB 4] EXIT BRIDGE VECTOR SEAL MODAL (DEVELOPER MODE ON) ======================== -->
+  <div id="vector-bridge-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="vb-modal-title">
+    <div class="modal-frame vector-bridge-frame px-panel">
+      <div class="ichimatsu-strip"></div>
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <svg class="px-ico accent-water" width="16" height="16"><use href="#ico-vector" /></svg>
+          <h2 id="vb-modal-title">EXIT BRIDGE VECTOR SEAL</h2>
+        </div>
+        <span class="tut-badge">BAB 4 · BASIS &amp; SPAN</span>
+      </div>
+      <div class="modal-body custom-scroll">
+        <p class="vb-intro">
+          Choose two collected talismans as ordered columns <strong>B = [v₁ v₂]</strong> that span ℝ², then enter coordinates <strong>(c₁, c₂)</strong> so <strong>c₁·v₁ + c₂·v₂ = (4, 2)</strong> to dispel the mystical fog.
+        </p>
+
+        <div class="vb-grid">
+          <div class="vb-controls">
+            <div class="vb-field">
+              <label for="vb-col1">Column 1 (v₁)</label>
+              <select id="vb-col1" class="px-input vb-select"></select>
+            </div>
+            <div class="vb-field">
+              <label for="vb-col2">Column 2 (v₂)</label>
+              <select id="vb-col2" class="px-input vb-select"></select>
+            </div>
+            <div id="vb-basis-pill" class="vb-basis-pill">Select two distinct vectors.</div>
+
+            <div class="vb-coords-row">
+              <div class="vb-field">
+                <label for="vb-c1">c₁ (for v₁)</label>
+                <input id="vb-c1" type="number" step="any" class="px-input" placeholder="e.g. 3" />
+              </div>
+              <div class="vb-field">
+                <label for="vb-c2">c₂ (for v₂)</label>
+                <input id="vb-c2" type="number" step="any" class="px-input" placeholder="e.g. 1" />
+              </div>
+            </div>
+
+            <div class="vb-actions">
+              <button id="btn-vb-apply" type="button" class="px-btn px-btn-jade">Dispel Fog Seal</button>
+              <button id="btn-vb-cancel" type="button" class="px-btn">Cancel</button>
+            </div>
+            <div id="vb-status" class="status-msg"></div>
+          </div>
+
+          <div class="vb-preview-box">
+            <div class="vb-preview-head">VECTOR COMBINATION PREVIEW — TARGET FLAG (4, 2)</div>
+            <svg id="vb-preview-svg" viewBox="0 0 340 196" width="340" height="196" aria-label="Vector Combination Preview"></svg>
+            <div id="vb-preview-caption" class="vb-preview-caption"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================== 6. FALLEN / RUN SUMMARY MODAL ======================== -->
   <div id="result-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-frame compact px-panel">
       <div class="ichimatsu-strip"></div>
@@ -447,7 +741,7 @@
           <div class="sum-row"><span>LOS Spotted Count</span><strong id="res-spotted">0</strong></div>
           <div class="sum-row"><span>Distance Walked</span><strong id="res-dist">0 px</strong></div>
         </div>
-        <button id="btn-res-boss-checkpoint" type="button" class="px-btn px-btn-brass hidden">Restart Before Boss (04:00)</button>
+        <button id="btn-res-boss-checkpoint" type="button" class="px-btn px-btn-brass hidden">Restart Before Boss (04:30)</button>
         <button id="btn-res-retry" type="button" class="px-btn px-btn-jade">Restart</button>
         <button id="btn-res-save-logout" type="button" class="px-btn px-btn-water">Save and Quit</button>
         <div id="res-msg" class="status-msg"></div>

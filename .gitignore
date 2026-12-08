@@ -2,8 +2,9 @@
 # .gitignore & Daftar File yang TIDAK Dikirim ke Dosen (Microsoft Teams .zip)
 # ==============================================================================
 
-# 1. Folder referensi/template lokal & skill assistant (JANGAN dikirim ke dosen)
+# 1. Folder referensi/template lokal, studio editor & skill assistant (JANGAN dikirim ke dosen)
 materials/
+studio/
 skills/
 .gemini/
 .claude/
@@ -35,3 +36,5 @@ docs/
 Thumbs.db
 *.swp
 *.log
+
+public/assets/audio/files/bgm_day.mp3

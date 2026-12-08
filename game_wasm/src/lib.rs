@@ -1,8 +1,18 @@
+mod basis;
 mod linalg;
+mod markov;
 
+use basis::{
+    coordinates_in_basis, determinant, spans_plane, BRIDGE_TARGET, BRIDGE_TOLERANCE,
+    VECTOR_TALISMANS,
+};
 use linalg::{trainer_can_see, Vec2};
+use markov::{
+    advance as markov_advance, sample as markov_sample, stationary as markov_stationary,
+    ENEMY_TRANSITION, WEATHER_STATES, WEATHER_TRANSITION,
+};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::f32::consts::PI;
 use wasm_bindgen::prelude::*;
 
@@ -82,10 +92,13 @@ const EXEC_SREKK: u8 = 4;   // Snap-through cleave burst + `exec_srekk` SFX + wi
 // Clock: 1 real second = 1 in-game minute
 // 00:00 -> 05:00 Night, 05:00 Teoni spawns, 05:59 Boss hold, 06:00 -> 07:00 Atmospheric Sunrise Transition
 const TEONI_TRIGGER_MIN: f32 = 300.0; // 05:00 (Teoni spawns)
-const BOSS_CHECKPOINT_MIN: f32 = 240.0; // 04:00 (1 in-game hour before Teoni)
+const BOSS_CHECKPOINT_MIN: f32 = 270.0; // 04:30 (30 real seconds before Teoni arrives at 05:00!)
 const BOSS_HOLD_MIN: f32 = 359.0; // 05:59 cap while Teoni is alive
 const SUNRISE_START_MIN: f32 = 360.0; // 06:00 (Sunrise begins; no new demons; non-boss demons burn)
-const MORNING_COMPLETE_MIN: f32 = 420.0; // 07:00 (1 full real minute sunrise transition)
+const MORNING_COMPLETE_MIN: f32 = 420.0; // 07:00 (Daytime Talisman Quest activates!)
+const DUSK_START_MIN: f32 = 1020.0; // 17:00 (Sunset / Dusk begins)
+const NIGHTFALL_SWARM_MIN: f32 = 1080.0; // 18:00 (Nightfall endless demon swarm!)
+const MAX_DAY_MIN: f32 = 1440.0; // 24:00 clock upper bound
 const ULT_COOLDOWN_SEC: f32 = 10.0; // +10s Ultimate cooldown (Section 2.1)
 
 struct Rng {
@@ -171,6 +184,28 @@ impl Default for SkillLoadout {
     }
 }
 
+/// [SPRINT 2 - BAB 4 - PERSISTENSI]: Record item vektor untuk sinkronisasi `player_vectors`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VectorItemRecord {
+    pub item_id: String,
+    pub vec_x: f32,
+    pub vec_y: f32,
+}
+
+/// [SPRINT 3 - BAB 5 - PERSISTENSI]: Record log giliran Rantai Markov untuk `battle_logs`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BattleLogRecord {
+    pub battle_id: String,
+    pub turn_no: u32,
+    pub enemy_action: String,
+    pub prob_attack: f64,
+    pub prob_defend: f64,
+}
+
+fn default_json_arr() -> String {
+    "[]".to_string()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PersistData {
     pub pos_x: f32,
@@ -188,6 +223,35 @@ pub struct PersistData {
     pub skills_json: String,
     #[serde(default = "default_json_obj")]
     pub keybinds_json: String,
+    // [SPRINT 2 - BAB 4]: Status segel jembatan & vektor jimat
+    #[serde(default)]
+    pub bridge_open: bool,
+    #[serde(default)]
+    pub vectors: Vec<VectorItemRecord>,
+    // [SPRINT 3 - BAB 5]: Cuaca Markov, Will Power, Support, player_catches & battle_logs
+    #[serde(default)]
+    pub current_weather: u8,
+    #[serde(default)]
+    pub will_power: u32,
+    #[serde(default = "default_json_arr")]
+    pub unlocked_supports_json: String,
+    #[serde(default)]
+    pub catches: Vec<u8>,
+    #[serde(default)]
+    pub battle_logs: Vec<BattleLogRecord>,
+    // 20-Slot full snapshot fields (optional on legacy player_saves rows)
+    #[serde(default)]
+    pub game_minutes: Option<f32>,
+    #[serde(default)]
+    pub hp: Option<f32>,
+    #[serde(default)]
+    pub sp: Option<f32>,
+    #[serde(default)]
+    pub ult: Option<f32>,
+    #[serde(default)]
+    pub teoni_spawned: Option<bool>,
+    #[serde(default)]
+    pub teoni_defeated: Option<bool>,
 }
 
 fn default_json_obj() -> String {
@@ -212,13 +276,25 @@ struct Building {
     roof_alpha: f32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Bridge {
     x: f32,
     y: f32,
     w: f32,
     h: f32,
     horizontal: bool, // true = E-W crossing (top/bottom railings), false = N-S crossing (left/right railings)
+}
+
+/// [SPRINT 2 - BAB 4 - TALISMAN]: Randomized BFS-reachable Vector Talisman revealed 1-by-1 via Focused Sense (T).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct TalismanPickup {
+    id: String,
+    x: f32,
+    y: f32,
+    vec_x: f32,
+    vec_y: f32,
+    collected: bool,
+    revealed: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -280,6 +356,7 @@ struct StruggleState {
     win_damage: f32,
     loss_damage: f32,
     from_skill: bool,
+    skill_element: u8,
 }
 
 #[derive(Clone, Debug, Serialize, Default)]
@@ -315,6 +392,12 @@ struct ExecutionState {
     dash_dir: Vec2,
     win_damage: Option<f32>, // None => Clean Decapitation / Stealth Instant Death; Some(dmg) => Struggle Win
     sleb_sfx_played: bool,
+    // [SPRINT 3 - BAB 5]: Pre-execution HP snapshot for Will Power + Hybrid HP <= 50% player_catches
+    pre_exec_hp: f32,
+    pre_exec_max_hp: f32,
+    target_kind: u8,
+    skill_element: u8, // 0=normal, 1=water 2x skill exec, 2=flame 2x skill exec
+    skill_scale: f32,
 }
 
 impl Default for ExecutionState {
@@ -329,6 +412,11 @@ impl Default for ExecutionState {
             dash_dir: Vec2::new(1.0, 0.0),
             win_damage: None,
             sleb_sfx_played: false,
+            pre_exec_hp: 0.0,
+            pre_exec_max_hp: 1.0,
+            target_kind: DEMON_NORMAL,
+            skill_element: 0,
+            skill_scale: 1.0,
         }
     }
 }
@@ -397,8 +485,42 @@ struct Demon {
     last_hit_dir: Vec2,
     anim_time: f32,
     wheel_hit_cooldown: f32,
+    attack_cooldown: f32,
     stealth_seed: f32,
     asleep: bool,
+}
+
+impl Demon {
+    /// AGI & Type-Based Enemy Aggression Factor A in [0.08, 1.00].
+    /// Lowered min floor (0.08) gives weaker/low-AGI demons calmer pacing (~2.4s cooldown)
+    /// while fast high-AGI Swift demons stay dangerous near MAX (1.00).
+    fn aggression(&self) -> f32 {
+        if self.kind == DEMON_TEONI {
+            return if self.teoni_phase >= 2 { 1.00 } else { 0.72 };
+        }
+        let agi_norm = ((self.agi - 6.0) / 18.0).clamp(0.0, 1.0);
+        let type_bias = match self.kind {
+            DEMON_BRUTE => 0.75,
+            DEMON_SWIFT => 1.20,
+            _ => 0.95,
+        };
+        ((0.12 + 0.83 * agi_norm) * type_bias).clamp(0.08, 1.00)
+    }
+
+    fn inter_attack_cooldown(&self) -> f32 {
+        let a = self.aggression();
+        2.58 - (2.58 - 0.35) * a
+    }
+
+    fn followup_chain_chance(&self) -> f32 {
+        let a = self.aggression();
+        0.08 + 0.52 * a
+    }
+
+    fn stalk_pause_duration(&self) -> f32 {
+        let a = self.aggression();
+        1.35 - 1.10 * a
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -417,6 +539,8 @@ struct SlashVfx {
     fov_deg: f32,
     combo_step: u8,
     element: u8, // 0=steel, 1=water, 2=fire, 3=heavy crimson, 4=boss whip, 5=demon normal claw, 6=demon heavy claw
+    style: u8,   // 0=normal, 1=heavy, 2=dash, 3=skill, 4=ultimate, 5=execution
+    scale: f32,  // 1.0 normal, up to 2.0 for enhanced/2x skill execution & ult finishers
     timer: f32,
     duration: f32,
 }
@@ -441,6 +565,7 @@ struct Particle {
     emissive: bool,
     life: f32,
     max_life: f32,
+    kind: u8, // 0=pixel, 1=directional spark, 2=water droplet/foam, 3=rising flame ember, 4=water mist
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -597,6 +722,15 @@ struct RenderState {
     player_moving: bool,
     player_anim: f32,
     attack_active: bool,
+    // Phase 2.1: Exact Frame-Synced Tanjiro Combat Animation Telemetry
+    attack_anim_active: bool,
+    attack_anim_elapsed: f32,
+    attack_anim_duration: f32,
+    attack_anim_hit_time: f32,
+    attack_anim_heavy: bool,
+    attack_anim_dash: bool,
+    attack_anim_variation: u8,
+    parry_flash_timer: f32,
     aim_x: f32,
     aim_y: f32,
     move_dir_x: f32,
@@ -639,6 +773,33 @@ struct RenderState {
     stealth_thread: StealthThread,
     boss: Option<BossRenderInfo>,
     camp_timer: f32,
+    camp_warning_trigger: bool,
+    parry_tutorial_trigger: bool,
+
+    // [SPRINT 2 - BAB 4 & SPRINT 3 - BAB 5]: Academic & Progression Snapshot
+    bridge_open: bool,
+    collected_vectors: Vec<String>,
+    talisman_quest_active: bool,
+    talismans: Vec<TalismanPickup>,
+    active_sensed_talisman_id: Option<String>,
+    talismans_dirty: bool,
+    near_exit_bridge: bool,
+    exit_bridge: Bridge,
+    in_map_2: bool,
+    teoni_save_prompt_timer: f32,
+    nightfall_swarm_active: bool,
+    focused_sense_active: bool,
+    focused_sense_interrupted: bool,
+    current_weather: u8,
+    weather_dirty: bool,
+    battle_logs_dirty: bool,
+    catches_dirty: bool,
+    will_power_dirty: bool,
+    will_power: u32,
+    unlocked_supports: Vec<String>,
+    story_supports_unlocked: bool,
+    catches: Vec<u8>,
+    location_name: String,
 
     // Progression & Cooldowns
     player_level: u32,
@@ -689,6 +850,7 @@ struct MapInitData {
     tiles: Vec<u8>,
     buildings: Vec<Building>,
     bridges: Vec<Bridge>,
+    exit_bridge: Bridge,
     props: Vec<WorldProp>,
     lanterns: Vec<Lantern>,
     canopies: Vec<CanopyProp>,
@@ -696,17 +858,20 @@ struct MapInitData {
     frozen_lake_center: [f32; 2],
 }
 
-fn generate_fujikasane_forest() -> (
+type ForestMapData = (
     Vec<u8>,
     Vec<Building>,
     Vec<Bridge>,
+    Bridge,
     Vec<WorldProp>,
     Vec<Lantern>,
     Vec<CanopyProp>,
     Vec<MedicinalHerb>,
     [f32; 2],
     [f32; 2],
-) {
+);
+
+fn generate_fujikasane_forest() -> ForestMapData {
     let mut tiles = vec![TILE_GRASS; MAP_W * MAP_H];
     let mut rng = Rng::new(0xF011_CA5A_1920);
 
@@ -912,16 +1077,30 @@ fn generate_fujikasane_forest() -> (
     ];
     carve_river(&mut tiles, west_stream_pts, 1.35);
 
+    // Dedicated Northern Exit Gorge (water chasm sealing the far northern forest boundary until Exit Bridge is opened!)
+    for ty in 12..=19usize {
+        for tx in 78..=114usize {
+            set(&mut tiles, tx, ty, TILE_WATER);
+        }
+    }
+    // North Exit Sanctuary landing pad beyond the Exit Bridge (crossing here enters Map 2!)
+    for ty in 6..=10usize {
+        for tx in 92..=100usize {
+            set(&mut tiles, tx, ty, TILE_PATH);
+        }
+    }
+
     // 6. Walkable 3/4 Wooden Bridges (TILE_BRIDGE = 7) cleanly spanning every trail/river crossing!
     let mut bridges = Vec::new();
     let bridge_specs: &[(usize, usize, usize, usize, bool)] = &[
         // (tx, ty, tw, th, horizontal)
-        (67, 98, 11, 3, true),   // West Stream Bridge: Central Glade <-> Woodcutter's Cabin
+        (67, 98, 11, 3, true),    // West Stream Bridge: Central Glade <-> Woodcutter's Cabin
         (106, 117, 4, 12, false), // South-East River Bridge: Central Glade <-> Wisteria Guardhouse
-        (78, 121, 4, 12, false), // South-West River Bridge: Central Glade <-> Weathered Tea Shed
+        (78, 121, 4, 12, false),  // South-West River Bridge: Central Glade <-> Weathered Tea Shed
         (134, 114, 4, 12, false), // East River Bridge: Ruined Mountain Shrine <-> Wisteria Guardhouse
         (70, 151, 11, 3, true),   // Southern Loop Bridge: Tea Shed <-> Wisteria Guardhouse
-        (156, 44, 12, 3, true),  // Northeast Gorge Bridge: near Mossy Watchtower
+        (156, 44, 12, 3, true),   // Northeast Gorge Bridge: near Mossy Watchtower
+        (94, 11, 4, 10, false),   // [SPRINT 2 - BAB 4]: Dedicated Fog-Blocked Northern Exit Bridge -> Map 2
     ];
     for &(bx, by, bw, bh, horizontal) in bridge_specs {
         for dy in 0..bh {
@@ -974,6 +1153,12 @@ fn generate_fujikasane_forest() -> (
     carve_winding_trail(&mut tiles, 80, 134, 56, 152, 2.0, 1.3, 0.5, 1);
     carve_winding_trail(&mut tiles, 136, 113, 142, 88, 1.8, 1.0, -0.2, 1);
     carve_winding_trail(&mut tiles, 136, 127, 131, 144, 1.5, 1.0, 0.3, 1);
+    // Guaranteed walkable dirt connector from Northern Wisteria Ridge (96, 32) straight to the Exit Bridge south approach (96, 22)!
+    carve_winding_trail(&mut tiles, 96, 34, 96, 22, 0.8, 1.0, 0.0, 2);
+    let exit_bridge = bridges
+        .last()
+        .cloned()
+        .expect("Exit Bridge must exist");
 
     // 7. Frozen Lake Landmark (Tile 2 — Preserves Momentum & Velocity Interpolation!)
     let lake_cx = 52i32;
@@ -1181,8 +1366,10 @@ fn generate_fujikasane_forest() -> (
         })
     };
 
-    // 13. Rich Y-Sorted 3/4 World Props (5 Varied Trees + Bushes, Tall Grass, Fallen Logs, Boulders, Crates, Pebbles)
+    // 13. Rich Y-Sorted 3/4 World Props (5 Varied 2x Trees + Bushes, Tall Grass, Fallen Logs, Boulders, Crates, Pebbles)
+    // Phase 2.2: Rebalanced tree spacing & density so towering 2x trees frame trails organically without chaotic overlap!
     let mut props = Vec::new();
+    let mut placed_trees: Vec<(f32, f32)> = Vec::new();
     for ty in 3..(MAP_H - 3) {
         for tx in 3..(MAP_W - 3) {
             let t = tiles[ty * MAP_W + tx];
@@ -1207,17 +1394,17 @@ fn generate_fujikasane_forest() -> (
                     continue;
                 }
 
-                // Check if this wall tile borders walkable space (forest edge gets lush varied trees!)
+                // Check if this wall tile borders walkable space (forest edge gets lush varied 2x trees!)
                 let borders_open = tiles[(ty - 1) * MAP_W + tx] != TILE_WALL
                     || tiles[(ty + 1) * MAP_W + tx] != TILE_WALL
                     || tiles[ty * MAP_W + (tx - 1)] != TILE_WALL
                     || tiles[ty * MAP_W + (tx + 1)] != TILE_WALL;
 
-                // Staggered organic placement so tree trunks overlap naturally in 3/4 without noisy grid alignment
+                // Phase 2.2: Spaced organic placement calibrated for towering 2x tree canopies
                 let keep_prob = if borders_open {
-                    (tx + ty) % 2 == 0 || (h % 5 == 0)
+                    (tx.is_multiple_of(3) && ty.is_multiple_of(2)) || h.is_multiple_of(9)
                 } else {
-                    (tx % 2 == 0 && ty % 2 == 0) || (h % 7 == 0)
+                    (tx.is_multiple_of(4) && ty.is_multiple_of(3)) || h.is_multiple_of(17)
                 };
                 if !keep_prob {
                     continue;
@@ -1227,6 +1414,16 @@ fn generate_fujikasane_forest() -> (
                 let jy = (((h >> 4) % 7) as f32 - 3.0) * 0.6;
                 let px = (tx as f32 + 0.5) * TILE_SIZE + jx;
                 let py = (ty as f32 + 0.88) * TILE_SIZE + jy;
+
+                // Ensure minimum spacing between neighboring 2x tree trunks so canopies never tangle chaotically!
+                let min_tree_sep = if borders_open { 32.0 } else { 42.0 };
+                if placed_trees.iter().any(|&(ox, oy)| {
+                    let dx = px - ox;
+                    let dy = py - oy;
+                    dx * dx + dy * dy < min_tree_sep * min_tree_sep
+                }) {
+                    continue;
+                }
 
                 // Occasional mossy boulder embedded in forest thickets
                 let roll = h % 100;
@@ -1244,6 +1441,9 @@ fn generate_fujikasane_forest() -> (
                     4 // Wisteria Tree!
                 };
 
+                if kind <= 4 {
+                    placed_trees.push((px, py));
+                }
                 props.push(WorldProp {
                     x: px,
                     y: py,
@@ -1265,7 +1465,7 @@ fn generate_fujikasane_forest() -> (
                 let px = (tx as f32 + 0.5) * TILE_SIZE + ((h % 7) as f32 - 3.0);
                 let py = (ty as f32 + 0.80) * TILE_SIZE + (((h >> 3) % 5) as f32 - 2.0);
 
-                if near_wall && h % 7 == 0 {
+                if near_wall && h.is_multiple_of(7) {
                     let kind = match (h >> 6) % 5 {
                         0 | 1 => 5, // Dense Bush
                         2 => 7,     // Fallen Broken Log
@@ -1279,24 +1479,24 @@ fn generate_fujikasane_forest() -> (
                         variant: ((h >> 10) % 3) as u8,
                         flip_x: ((h >> 13) & 1) == 1,
                     });
-                } else if near_water && h % 6 == 0 {
+                } else if near_water && h.is_multiple_of(6) {
                     props.push(WorldProp {
                         x: px,
                         y: py,
-                        kind: if (h >> 5) % 2 == 0 { 6 } else { 10 }, // Riverbank reeds or pebbles
+                        kind: if (h >> 5).is_multiple_of(2) { 6 } else { 10 }, // Riverbank reeds or pebbles
                         variant: ((h >> 9) % 3) as u8,
                         flip_x: ((h >> 12) & 1) == 1,
                     });
-                } else if h % 23 == 0 {
+                } else if h.is_multiple_of(23) {
                     props.push(WorldProp {
                         x: px,
                         y: py,
-                        kind: if (h >> 7) % 3 == 0 { 6 } else { 10 },
+                        kind: if (h >> 7).is_multiple_of(3) { 6 } else { 10 },
                         variant: ((h >> 11) % 3) as u8,
                         flip_x: ((h >> 14) & 1) == 1,
                     });
                 }
-            } else if t == TILE_PATH && h % 29 == 0 {
+            } else if t == TILE_PATH && h.is_multiple_of(29) {
                 // Sparse trail pebbles & forest debris
                 props.push(WorldProp {
                     x: (tx as f32 + 0.5) * TILE_SIZE + ((h % 7) as f32 - 3.0),
@@ -1368,7 +1568,7 @@ fn generate_fujikasane_forest() -> (
     }
 
     let lake_center = [lake_cx as f32 * TILE_SIZE, lake_cy as f32 * TILE_SIZE];
-    (tiles, buildings, bridges, props, lanterns, canopies, herbs, torii, lake_center)
+    (tiles, buildings, bridges, exit_bridge, props, lanterns, canopies, herbs, torii, lake_center)
 }
 
 fn is_wall_only_tiles(tiles: &[u8], px: f32, py: f32) -> bool {
@@ -1399,12 +1599,52 @@ fn is_solid_tiles(tiles: &[u8], px: f32, py: f32) -> bool {
     t == TILE_WALL || t == TILE_WATER
 }
 
-fn hits_wall_tiles(tiles: &[u8], cx: f32, cy: f32) -> bool {
+fn hits_bridge_railing(bridges: &[Bridge], px: f32, py: f32) -> bool {
+    let rail_thick = 4.5_f32;
+    for br in bridges {
+        if px >= br.x && px <= br.x + br.w && py >= br.y && py <= br.y + br.h {
+            if br.horizontal {
+                if py < br.y + rail_thick || py > br.y + br.h - rail_thick {
+                    return true;
+                }
+            } else if px < br.x + rail_thick || px > br.x + br.w - rail_thick {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_solid_world(tiles: &[u8], bridges: &[Bridge], px: f32, py: f32) -> bool {
+    is_solid_tiles(tiles, px, py) || hits_bridge_railing(bridges, px, py)
+}
+
+fn hits_wall_world(tiles: &[u8], bridges: &[Bridge], cx: f32, cy: f32) -> bool {
     let half = 6.0;
-    is_solid_tiles(tiles, cx - half, cy - half)
-        || is_solid_tiles(tiles, cx + half, cy - half)
-        || is_solid_tiles(tiles, cx - half, cy + half)
-        || is_solid_tiles(tiles, cx + half, cy + half)
+    is_solid_world(tiles, bridges, cx - half, cy - half)
+        || is_solid_world(tiles, bridges, cx + half, cy - half)
+        || is_solid_world(tiles, bridges, cx - half, cy + half)
+        || is_solid_world(tiles, bridges, cx + half, cy + half)
+}
+
+/// 2D line-of-sight tile/obstacle raycast against solid walls (tree trunks, rocks, buildings)
+/// and bridge railings. Returns Some(impact_point) if an obstacle blocks the segment.
+fn wall_blocks_segment_raw(tiles: &[u8], bridges: &[Bridge], from: Vec2, to: Vec2) -> Option<Vec2> {
+    let diff = to.sub(from);
+    let dist = diff.norm();
+    if dist < 2.0 {
+        return None;
+    }
+    let steps = (dist / 3.5).ceil() as usize;
+    let steps = steps.max(1);
+    for s in 1..steps {
+        let t = s as f32 / steps as f32;
+        let p = from.add(diff.scale(t));
+        if is_wall_only_tiles(tiles, p.x, p.y) || hits_bridge_railing(bridges, p.x, p.y) {
+            return Some(p);
+        }
+    }
+    None
 }
 
 fn point_to_segment_dist(p: Vec2, a: Vec2, b: Vec2) -> f32 {
@@ -1482,8 +1722,10 @@ pub struct GameEngine {
     tiles: Vec<u8>,
     buildings: Vec<Building>,
     bridges: Vec<Bridge>,
+    exit_bridge: Bridge,
     props: Vec<WorldProp>,
     lanterns: Vec<Lantern>,
+    collider_grid: Vec<Vec<[f32; 3]>>, // Spatial 12x12 chunk grid of solid lantern & prop circle hitboxes [x, y, r]
     canopies: Vec<CanopyProp>,
     herbs: Vec<MedicinalHerb>,
     torii: [f32; 2],
@@ -1531,6 +1773,13 @@ pub struct GameEngine {
     heavy_combo_step: u8,
     attack_timer: f32,
     attack_swing_anim: f32,
+    attack_anim_elapsed: f32,
+    attack_anim_duration: f32,
+    attack_anim_hit_time: f32,
+    attack_anim_heavy: bool,
+    attack_anim_dash: bool,
+    attack_anim_variation: u8,
+    parry_flash_timer: f32,
     pending_attack: Option<PendingPlayerAttack>,
     combo_reset_timer: f32,
     rhythm_window_timer: f32,
@@ -1555,18 +1804,28 @@ pub struct GameEngine {
     constant_flux_angle: f32,
     constant_flux_target_id: Option<u32>,
     hinokami_timer: f32,
+    flame_burst_light_timer: f32,
+    flame_burst_light_pos: Vec2,
+    flame_burst_light_scale: f32,
 
-    // Cinematic Execution, Struggle, Stealth, 30s Non-Interaction Escalation & Teoni Boss
+    // Cinematic Execution, Struggle, Stealth, 40s Non-Interaction Escalation & Teoni Boss
     cinematic_timer: f32,
     cam_zoom: f32,
     cam_focus: Vec2,
+    cam_focus_weight: f32,
     cinematic_grade: f32,
+    stealth_prox_smooth: f32,
+    time_scale_smooth: f32,
     exec_state: ExecutionState,
     parry_flashes: Vec<ParryFlash>,
     struggle: StruggleState,
     stealth_thread: StealthThread,
     camp_anchor: Vec2,
     camp_timer: f32,
+    camp_warning_shown: bool,
+    camp_warning_trigger: bool,
+    parry_tutorial_shown: bool,
+    parry_tutorial_trigger: bool,
     anti_camp_waves: u32,
     teoni_spawned: bool,
     teoni_defeated: bool,
@@ -1587,6 +1846,39 @@ pub struct GameEngine {
     stats: PlayerStats,
     skills: SkillLoadout,
     keybinds_json: String,
+
+    // [SPRINT 2 - BAB 4]: Vector Talismans & Exit Bridge Seal
+    bridge_open: bool,
+    collected_vectors: Vec<String>,
+    talisman_quest_active: bool,
+    talismans: Vec<TalismanPickup>,
+    active_sensed_talisman_id: Option<String>,
+    talismans_dirty: bool,
+    in_map_2: bool,
+    teoni_save_prompt_timer: f32,
+    focused_sense_active: bool,
+    focused_sense_interrupted: bool,
+    nightfall_swarm_timer: f32,
+
+    // [SPRINT 3 - BAB 5]: Dynamic 3-State Weather, 2-State Enemy Markov, Will Power, Supports & Catches
+    current_weather: u8,
+    weather_probs: [f64; 3],
+    last_weather_half_day: i32,
+    weather_dirty: bool,
+    enemy_markov_probs: [f64; 2],
+    enemy_markov_history: Vec<[f64; 2]>,
+    enemy_markov_last_action: String,
+    markov_seed: u32,
+    will_power: u32,
+    will_power_dirty: bool,
+    unlocked_supports: Vec<String>,
+    story_supports_unlocked: bool,
+    catches: Vec<u8>,
+    catches_dirty: bool,
+    battle_logs: Vec<BattleLogRecord>,
+    battle_logs_dirty: bool,
+    dev_battle_turn: u32,
+    live_battle_turn: u32,
 
     // Dynamic Clock & World Loop
     game_minutes: f32,
@@ -1629,16 +1921,62 @@ pub struct GameEngine {
 impl GameEngine {
     #[wasm_bindgen(constructor)]
     pub fn new(pos_x: f32, pos_y: f32) -> Self {
-        let (tiles, buildings, bridges, props, lanterns, canopies, herbs, torii, frozen_lake_center) =
+        let (tiles, buildings, bridges, exit_bridge, props, lanterns, canopies, herbs, torii, frozen_lake_center) =
             generate_fujikasane_forest();
         let spawn = Vec2::new(SPAWN_TILE_X * TILE_SIZE, SPAWN_TILE_Y * TILE_SIZE);
+
+        // Phase 2.6: Build solid collision hitboxes for stone/wisteria lanterns and solid environmental props
+        // (Fallen Log kind=7, Mossy Boulder kind=8, Wooden Crate/Fence kind=9); herbal heal items stay untouched & walkable!
+        let mut solid_colliders: Vec<[f32; 3]> = Vec::new();
+        for l in &lanterns {
+            solid_colliders.push([l.x, l.y + 1.0, 5.2]);
+        }
+        for p in &props {
+            let rad = match p.kind {
+                7 => 7.0, // Fallen Broken Log
+                8 => 8.5, // Mossy Mountain Boulder
+                9 => 6.8, // Porch Crate / Split Fence
+                _ => 0.0, // Trees sit on TILE_WALL; bushes/grass/pebbles stay walkable!
+            };
+            if rad > 0.0 {
+                let p_vec = Vec2::new(p.x, p.y);
+                let near_spawn = p_vec.sub(spawn).norm() < 32.0;
+                let near_door = buildings.iter().any(|b| {
+                    let door = Vec2::new(b.door_x, b.roof_y + b.roof_h);
+                    p_vec.sub(door).norm() < 26.0
+                });
+                if !near_spawn && !near_door {
+                    solid_colliders.push([p.x, p.y - 2.0, rad]);
+                }
+            }
+        }
+
+        // Build 12x12 chunk spatial grid (256px/cell) so circle collision lookup is O(1) instead of O(N)!
+        let grid_w = MAP_W / CHUNK_TILES;
+        let grid_h = MAP_H / CHUNK_TILES;
+        let cell_px = (CHUNK_TILES as f32) * TILE_SIZE;
+        let mut collider_grid: Vec<Vec<[f32; 3]>> = vec![Vec::new(); grid_w * grid_h];
+        for c in &solid_colliders {
+            let pad = c[2] + 10.0;
+            let x0 = ((c[0] - pad) / cell_px).floor().clamp(0.0, (grid_w - 1) as f32) as usize;
+            let x1 = ((c[0] + pad) / cell_px).floor().clamp(0.0, (grid_w - 1) as f32) as usize;
+            let y0 = ((c[1] - pad) / cell_px).floor().clamp(0.0, (grid_h - 1) as f32) as usize;
+            let y1 = ((c[1] + pad) / cell_px).floor().clamp(0.0, (grid_h - 1) as f32) as usize;
+            for gy in y0..=y1 {
+                for gx in x0..=x1 {
+                    collider_grid[gy * grid_w + gx].push(*c);
+                }
+            }
+        }
 
         let mut engine = Self {
             tiles,
             buildings,
             bridges,
+            exit_bridge,
             props,
             lanterns,
+            collider_grid,
             canopies,
             herbs,
             torii,
@@ -1681,6 +2019,13 @@ impl GameEngine {
             heavy_combo_step: 0,
             attack_timer: 0.0,
             attack_swing_anim: 0.0,
+            attack_anim_elapsed: 0.0,
+            attack_anim_duration: 0.0,
+            attack_anim_hit_time: 0.15,
+            attack_anim_heavy: false,
+            attack_anim_dash: false,
+            attack_anim_variation: 0,
+            parry_flash_timer: 0.0,
             pending_attack: None,
             combo_reset_timer: 0.0,
             rhythm_window_timer: 0.0,
@@ -1703,16 +2048,26 @@ impl GameEngine {
             constant_flux_angle: 0.0,
             constant_flux_target_id: None,
             hinokami_timer: 0.0,
+            flame_burst_light_timer: 0.0,
+            flame_burst_light_pos: spawn,
+            flame_burst_light_scale: 1.0,
             cinematic_timer: 0.0,
-            cam_zoom: 1.0,
+            cam_zoom: 1.15,
             cam_focus: spawn,
+            cam_focus_weight: 0.0,
             cinematic_grade: 0.0,
+            stealth_prox_smooth: 0.0,
+            time_scale_smooth: 1.0,
             exec_state: ExecutionState::default(),
             parry_flashes: Vec::new(),
             struggle: StruggleState::default(),
             stealth_thread: StealthThread::default(),
             camp_anchor: spawn,
             camp_timer: 0.0,
+            camp_warning_shown: false,
+            camp_warning_trigger: false,
+            parry_tutorial_shown: false,
+            parry_tutorial_trigger: false,
             anti_camp_waves: 0,
             teoni_spawned: false,
             teoni_defeated: false,
@@ -1731,6 +2086,35 @@ impl GameEngine {
             stats: PlayerStats::default(),
             skills: SkillLoadout::default(),
             keybinds_json: "{}".to_string(),
+            bridge_open: false,
+            collected_vectors: Vec::new(),
+            talisman_quest_active: false,
+            talismans: Vec::new(),
+            active_sensed_talisman_id: None,
+            talismans_dirty: false,
+            in_map_2: false,
+            teoni_save_prompt_timer: 0.0,
+            focused_sense_active: false,
+            focused_sense_interrupted: false,
+            nightfall_swarm_timer: 0.0,
+            current_weather: 0,
+            weather_probs: WEATHER_STATES[0],
+            last_weather_half_day: 0,
+            weather_dirty: false,
+            enemy_markov_probs: [1.0, 0.0],
+            enemy_markov_history: vec![[1.0, 0.0]],
+            enemy_markov_last_action: "attack".to_string(),
+            markov_seed: 20260216,
+            will_power: 0,
+            will_power_dirty: false,
+            unlocked_supports: Vec::new(),
+            story_supports_unlocked: false,
+            catches: Vec::new(),
+            catches_dirty: false,
+            battle_logs: Vec::new(),
+            battle_logs_dirty: false,
+            dev_battle_turn: 0,
+            live_battle_turn: 0,
             game_minutes: 0.0,
             spawn_timer: 4.0,
             stage_status: 0,
@@ -1792,6 +2176,28 @@ impl GameEngine {
                 self.keybinds_json = data.keybinds_json;
             }
 
+            // [SPRINT 2 - BAB 4]: Muat status segel jembatan & jimat vektor dari SQLite
+            self.bridge_open = data.bridge_open;
+            self.collected_vectors = data
+                .vectors
+                .iter()
+                .map(|v| v.item_id.clone())
+                .collect();
+
+            // [SPRINT 3 - BAB 5]: Muat cuaca Markov, Will Power, support, catches & battle logs
+            self.current_weather = data.current_weather.min(2);
+            self.weather_probs = WEATHER_STATES[usize::from(self.current_weather)];
+            self.will_power = data.will_power.min(1000);
+            if let Ok(parsed_supports) = serde_json::from_str::<Vec<String>>(&data.unlocked_supports_json) {
+                self.unlocked_supports = parsed_supports;
+            }
+            self.catches = data
+                .catches
+                .into_iter()
+                .filter(|&c| (1..=3).contains(&c))
+                .collect();
+            self.battle_logs = data.battle_logs;
+
             if let Ok(parsed_stats) = serde_json::from_str::<PlayerStats>(&data.stats_json) {
                 self.stats = parsed_stats;
             }
@@ -1836,6 +2242,39 @@ impl GameEngine {
         self.keybinds_json = json.to_string();
     }
 
+    fn build_vector_records(&self) -> Vec<VectorItemRecord> {
+        self.collected_vectors
+            .iter()
+            .filter_map(|id| {
+                VECTOR_TALISMANS
+                    .iter()
+                    .find(|&&(lbl, _, _)| lbl == id.as_str())
+                    .map(|&(lbl, vx, vy)| VectorItemRecord {
+                        item_id: lbl.to_string(),
+                        vec_x: vx,
+                        vec_y: vy,
+                    })
+            })
+            .collect()
+    }
+
+    pub fn get_location_name(&self) -> String {
+        let p = self.player_pos;
+        if p.sub(Vec2::new(self.torii[0], self.torii[1])).norm() < 180.0 {
+            return "Wisteria Torii Glade".to_string();
+        }
+        if p.sub(Vec2::new(self.frozen_lake_center[0], self.frozen_lake_center[1])).norm() < 260.0 {
+            return "Frozen Lake".to_string();
+        }
+        for b in &self.buildings {
+            let bc = Vec2::new(b.roof_x + b.roof_w * 0.5, b.roof_y + b.roof_h * 0.5);
+            if p.sub(bc).norm() < 220.0 {
+                return b.name.clone();
+            }
+        }
+        "Mount Fujikasane Forest".to_string()
+    }
+
     pub fn get_save_payload_json(&self) -> String {
         let payload = PersistData {
             pos_x: self.player_pos.x,
@@ -1852,8 +2291,602 @@ impl GameEngine {
             stats_json: serde_json::to_string(&self.stats).unwrap_or_else(|_| "{}".to_string()),
             skills_json: serde_json::to_string(&self.skills).unwrap_or_else(|_| "{}".to_string()),
             keybinds_json: self.keybinds_json.clone(),
+            bridge_open: self.bridge_open,
+            vectors: self.build_vector_records(),
+            current_weather: self.current_weather,
+            will_power: self.will_power,
+            unlocked_supports_json: serde_json::to_string(&self.unlocked_supports)
+                .unwrap_or_else(|_| "[]".to_string()),
+            catches: self.catches.clone(),
+            battle_logs: self.battle_logs.clone(),
+            game_minutes: Some(self.game_minutes),
+            hp: Some(self.hp),
+            sp: Some(self.sp),
+            ult: Some(self.ult),
+            teoni_spawned: Some(self.teoni_spawned),
+            teoni_defeated: Some(self.teoni_defeated),
         };
         serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// 20-Slot Save: export full run snapshot (superset of PersistData).
+    pub fn get_slot_snapshot_json(&self) -> String {
+        self.get_save_payload_json()
+    }
+
+    /// 20-Slot Load: restore complete run state from a saved slot snapshot JSON.
+    pub fn load_slot_snapshot_json(&mut self, json: &str) -> bool {
+        let Ok(data) = serde_json::from_str::<PersistData>(json) else {
+            return false;
+        };
+        self.load_profile_json(json);
+        self.start_world(true);
+        if let Some(gm) = data.game_minutes {
+            self.game_minutes = gm.clamp(0.0, 1440.0);
+            self.last_weather_half_day = (self.game_minutes / 720.0).floor() as i32;
+        }
+        if let Some(hp) = data.hp {
+            self.hp = hp.clamp(1.0, self.max_hp());
+        }
+        if let Some(sp) = data.sp {
+            self.sp = sp.clamp(0.0, self.max_sp());
+        }
+        if let Some(ult) = data.ult {
+            self.ult = ult.clamp(0.0, 100.0);
+        }
+        self.teoni_spawned = data.teoni_spawned.unwrap_or(false);
+        self.teoni_defeated = data.teoni_defeated.unwrap_or(false);
+        if self.teoni_spawned && !self.teoni_defeated {
+            self.spawn_teoni_boss();
+        }
+        if self.teoni_defeated && self.game_minutes >= MORNING_COMPLETE_MIN {
+            self.activate_talisman_quest();
+        }
+        self.snap_camera();
+        true
+    }
+
+    /// Phase 1.2: Seed per-run RNG from true JS runtime entropy so initial/ongoing demon spawns vary every run!
+    pub fn set_rng_seed(&mut self, seed_lo: u32, seed_hi: u32) {
+        let combined = ((seed_hi as u64) << 32) | (seed_lo as u64);
+        self.rng = Rng::new(combined ^ 0x9E37_79B9_7F4A_7C15);
+    }
+
+    /// Tab 2 Reset: resets active playthrough back to fresh New Run (00:00, Lv.1, default stats/skills,
+    /// Will Power 0, quest/bridge reset) WITHOUT touching any of the 20 SQLite save slots.
+    pub fn reset_new_run(&mut self) {
+        self.spotted_count = 0;
+        self.distance_walked = 0.0;
+        self.demons_slain = 0;
+        self.run_kills = 0;
+        self.player_level = 1;
+        self.player_exp = 0;
+        self.stat_points = 0;
+        self.skill_points = 1;
+        self.highest_stage = 1;
+        self.stats = PlayerStats::default();
+        self.skills = SkillLoadout::default();
+        self.bridge_open = false;
+        self.collected_vectors.clear();
+        self.talisman_quest_active = false;
+        self.talismans.clear();
+        self.active_sensed_talisman_id = None;
+        self.talismans_dirty = false;
+        self.in_map_2 = false;
+        self.teoni_save_prompt_timer = 0.0;
+        self.focused_sense_active = false;
+        self.focused_sense_interrupted = false;
+        self.nightfall_swarm_timer = 0.0;
+        self.current_weather = 0;
+        self.weather_probs = WEATHER_STATES[0];
+        self.last_weather_half_day = 0;
+        self.weather_dirty = false;
+        self.enemy_markov_probs = [1.0, 0.0];
+        self.enemy_markov_history = vec![[1.0, 0.0]];
+        self.enemy_markov_last_action = "attack".to_string();
+        self.will_power = 0;
+        self.will_power_dirty = false;
+        self.unlocked_supports.clear();
+        self.catches.clear();
+        self.catches_dirty = false;
+        self.battle_logs.clear();
+        self.battle_logs_dirty = false;
+        self.dev_battle_turn = 0;
+        self.live_battle_turn = 0;
+        self.parry_tutorial_shown = false;
+        self.start_world(false);
+    }
+
+    // =========================================================================
+    // [SPRINT 2 - BAB 4 & SPRINT 3 - BAB 5]: DEVELOPER HUB & ACADEMIC APIs
+    // =========================================================================
+
+    /// [SPRINT 2 - BAB 4]: Collect all 4 canonical Vector Talismans (A, B, C, D).
+    pub fn dev_collect_all_talismans(&mut self) {
+        self.collected_vectors = VECTOR_TALISMANS
+            .iter()
+            .map(|&(lbl, _, _)| lbl.to_string())
+            .collect();
+        for t in &mut self.talismans {
+            t.revealed = true;
+            t.collected = true;
+        }
+        self.active_sensed_talisman_id = None;
+        self.talismans_dirty = true;
+        self.pending_sfx.push("ui_upgrade".to_string());
+    }
+
+    /// [SPRINT 2 - BAB 4]: Reset Exit Bridge seal and collected talismans.
+    pub fn dev_reset_bridge_seal(&mut self) {
+        self.bridge_open = false;
+        self.in_map_2 = false;
+        self.collected_vectors.clear();
+        for t in &mut self.talismans {
+            t.revealed = false;
+            t.collected = false;
+        }
+        self.active_sensed_talisman_id = None;
+        self.talismans_dirty = true;
+        self.pending_sfx.push("ui_back".to_string());
+    }
+
+    /// Phase 1.3: Reveal/materialize 1 random uncollected talisman upon successful Focused Sense (T) completion!
+    pub fn reveal_next_talisman(&mut self) -> String {
+        if !self.talisman_quest_active {
+            return "{}".to_string();
+        }
+        if self.talismans.is_empty() {
+            self.spawn_reachable_talismans();
+        }
+        if let Some(active_id) = &self.active_sensed_talisman_id {
+            if let Some(t) = self.talismans.iter().find(|t| &t.id == active_id && !t.collected) {
+                return serde_json::to_string(t).unwrap_or_else(|_| "{}".to_string());
+            }
+        }
+        let unrevealed_indices: Vec<usize> = self
+            .talismans
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| !t.collected && !t.revealed)
+            .map(|(i, _)| i)
+            .collect();
+        let fallback_indices: Vec<usize> = if unrevealed_indices.is_empty() {
+            self.talismans
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| !t.collected)
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            unrevealed_indices
+        };
+        if fallback_indices.is_empty() {
+            self.active_sensed_talisman_id = None;
+            return "{}".to_string();
+        }
+        let pick_idx = fallback_indices[(self.rng.next_u64() as usize) % fallback_indices.len()];
+        self.talismans[pick_idx].revealed = true;
+        self.active_sensed_talisman_id = Some(self.talismans[pick_idx].id.clone());
+        serde_json::to_string(&self.talismans[pick_idx]).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// [SPRINT 2 - BAB 4]: Teleport Tanjiro directly to the South Bridgehead of the Fog-Blocked Exit Bridge.
+    pub fn dev_teleport_exit_bridge(&mut self) {
+        let eb = self.exit_bridge.clone();
+        self.in_map_2 = false;
+        let tx = (eb.x + eb.w * 0.5).clamp(64.0, WORLD_W - 64.0);
+        let ty = (eb.y + eb.h + 18.0).clamp(64.0, WORLD_H - 64.0);
+        self.player_pos = Vec2::new(tx, ty);
+        self.player_facing = DIR_UP;
+        self.aim_dir = Vec2::new(0.0, -1.0);
+        self.camp_anchor = self.player_pos;
+        self.snap_camera();
+        self.pending_sfx.push("dodge".to_string());
+    }
+
+    /// Normal Mode (Developer Mode OFF): directly dispel the mystical fog once all 4 talismans are collected.
+    pub fn open_exit_bridge_normal(&mut self) -> bool {
+        if self.bridge_open || self.collected_vectors.len() < 4 {
+            return false;
+        }
+        self.unlock_exit_bridge_with_vfx();
+        true
+    }
+
+    /// [SPRINT 2 - BAB 4 - TUGAS 1, 2, 3]: Developer Mode ON — verify basis span + coordinates for target (4, 2).
+    pub fn try_open_exit_bridge(&mut self, id_a: &str, id_b: &str, c1: f32, c2: f32) -> String {
+        #[derive(Serialize)]
+        struct BridgeSolveRes {
+            ok: bool,
+            reason: String,
+            det: f32,
+            spans_plane: bool,
+            message: String,
+        }
+        if id_a == id_b {
+            return serde_json::to_string(&BridgeSolveRes {
+                ok: false,
+                reason: "same_vector".to_string(),
+                det: 0.0,
+                spans_plane: false,
+                message: "Select two distinct talisman vectors.".to_string(),
+            })
+            .unwrap_or_else(|_| "{}".to_string());
+        }
+        if !self.collected_vectors.iter().any(|v| v == id_a)
+            || !self.collected_vectors.iter().any(|v| v == id_b)
+        {
+            return serde_json::to_string(&BridgeSolveRes {
+                ok: false,
+                reason: "not_collected".to_string(),
+                det: 0.0,
+                spans_plane: false,
+                message: "You must collect both talismans first.".to_string(),
+            })
+            .unwrap_or_else(|_| "{}".to_string());
+        }
+        let Some(&(_, ax, ay)) = VECTOR_TALISMANS.iter().find(|&&(l, _, _)| l == id_a) else {
+            return "{}".to_string();
+        };
+        let Some(&(_, bx, by)) = VECTOR_TALISMANS.iter().find(|&&(l, _, _)| l == id_b) else {
+            return "{}".to_string();
+        };
+        let a = Vec2::new(ax, ay);
+        let b = Vec2::new(bx, by);
+        let det = determinant(a, b);
+        let valid = spans_plane(a, b);
+        if !valid {
+            return serde_json::to_string(&BridgeSolveRes {
+                ok: false,
+                reason: "dependent".to_string(),
+                det,
+                spans_plane: false,
+                message: format!(
+                    "Linearly dependent pair ({id_a}, {id_b}): det(B) = 0 — cannot span R²."
+                ),
+            })
+            .unwrap_or_else(|_| "{}".to_string());
+        }
+        let Some(exact) = coordinates_in_basis(a, b, BRIDGE_TARGET) else {
+            return "{}".to_string();
+        };
+        if (c1 - exact.x).abs() <= BRIDGE_TOLERANCE && (c2 - exact.y).abs() <= BRIDGE_TOLERANCE {
+            self.unlock_exit_bridge_with_vfx();
+            return serde_json::to_string(&BridgeSolveRes {
+                ok: true,
+                reason: "opened".to_string(),
+                det,
+                spans_plane: true,
+                message: "Coordinates match (4, 2)! The mystical fog parts.".to_string(),
+            })
+            .unwrap_or_else(|_| "{}".to_string());
+        }
+        serde_json::to_string(&BridgeSolveRes {
+            ok: false,
+            reason: "wrong_coords".to_string(),
+            det,
+            spans_plane: true,
+            message: format!(
+                "c1·{id_a} + c2·{id_b} = ({:.2}, {:.2}), does not reach target (4, 2).",
+                c1 * a.x + c2 * b.x,
+                c1 * a.y + c2 * b.y
+            ),
+        })
+        .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Return from Map 2 blank placeholder back to the South Bridgehead of Map 1.
+    pub fn exit_map_2_to_forest(&mut self) {
+        self.in_map_2 = false;
+        let eb = self.exit_bridge.clone();
+        self.player_pos = Vec2::new(eb.x + eb.w * 0.5, eb.y + eb.h + 22.0);
+        self.player_facing = DIR_DOWN;
+        self.aim_dir = Vec2::new(0.0, 1.0);
+        self.camp_anchor = self.player_pos;
+        self.snap_camera();
+    }
+
+    /// Toggle Focused Sense (T) cinematic slow-motion & camera zoom in Rust.
+    pub fn set_focused_sense_active(&mut self, active: bool) {
+        self.focused_sense_active = active;
+        if active {
+            self.focused_sense_interrupted = false;
+        }
+    }
+
+    pub fn ack_talismans_dirty(&mut self) {
+        self.talismans_dirty = false;
+    }
+
+    pub fn ack_focused_sense_interrupted(&mut self) {
+        self.focused_sense_interrupted = false;
+    }
+
+    /// [SPRINT 2 - BAB 4 - TUGAS 2]: Check whether two talisman IDs form a valid basis of R².
+    pub fn check_basis_valid(&self, id_a: &str, id_b: &str) -> bool {
+        let Some(&(_, ax, ay)) = VECTOR_TALISMANS.iter().find(|&&(l, _, _)| l == id_a) else {
+            return false;
+        };
+        let Some(&(_, bx, by)) = VECTOR_TALISMANS.iter().find(|&&(l, _, _)| l == id_b) else {
+            return false;
+        };
+        spans_plane(Vec2::new(ax, ay), Vec2::new(bx, by))
+    }
+
+    /// [SPRINT 2 - BAB 4 - TUGAS 1, 2, 3]: Evaluate determinant, spans_plane, and Cramer coordinates for target (4, 2).
+    pub fn solve_basis_coordinates_json(&self, id_a: &str, id_b: &str) -> String {
+        let Some(&(_, ax, ay)) = VECTOR_TALISMANS.iter().find(|&&(l, _, _)| l == id_a) else {
+            return "{}".to_string();
+        };
+        let Some(&(_, bx, by)) = VECTOR_TALISMANS.iter().find(|&&(l, _, _)| l == id_b) else {
+            return "{}".to_string();
+        };
+        let a = Vec2::new(ax, ay);
+        let b = Vec2::new(bx, by);
+        let det = determinant(a, b);
+        let valid = spans_plane(a, b);
+        let coords = coordinates_in_basis(a, b, BRIDGE_TARGET);
+        #[derive(Serialize)]
+        struct BasisEval {
+            det: f32,
+            spans_plane: bool,
+            c1: Option<f32>,
+            c2: Option<f32>,
+            target: [f32; 2],
+        }
+        serde_json::to_string(&BasisEval {
+            det,
+            spans_plane: valid,
+            c1: coords.map(|c| c.x),
+            c2: coords.map(|c| c.y),
+            target: [BRIDGE_TARGET.x, BRIDGE_TARGET.y],
+        })
+        .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// [SPRINT 3 - BAB 5 - TUGAS 1]: Advance 3-state weather by one Markov step (P_weather * e_i) & sample next state.
+    pub fn dev_advance_weather(&mut self) -> u8 {
+        let basis_vec = WEATHER_STATES[usize::from(self.current_weather.min(2))];
+        let next_probs = markov_advance(basis_vec, WEATHER_TRANSITION);
+        let (next_state, next_seed) = markov_sample(next_probs, self.markov_seed);
+        self.markov_seed = next_seed;
+        self.weather_probs = next_probs;
+        self.current_weather = (next_state as u8).min(2);
+        self.current_weather
+    }
+
+    /// [SPRINT 3 - BAB 5]: Force-set weather state (0=Clear, 1=Foggy, 2=Rain) for testing.
+    pub fn dev_set_weather(&mut self, weather: u8) {
+        self.current_weather = weather.min(2);
+        self.weather_probs = markov_advance(
+            WEATHER_STATES[usize::from(self.current_weather)],
+            WEATHER_TRANSITION,
+        );
+    }
+
+    /// [SPRINT 3 - BAB 5 - TUGAS 1]: Step 2-state enemy Markov distribution x(k+1) = P_enemy * x(k) & sample action.
+    pub fn dev_step_enemy_markov(&mut self) -> String {
+        let next_probs = markov_advance(self.enemy_markov_probs, ENEMY_TRANSITION);
+        let (state_idx, next_seed) = markov_sample(next_probs, self.markov_seed);
+        self.markov_seed = next_seed;
+        self.enemy_markov_probs = next_probs;
+        self.enemy_markov_history.push(next_probs);
+        if self.enemy_markov_history.len() > 6 {
+            self.enemy_markov_history.remove(0);
+        }
+        let action = if state_idx == 0 { "attack" } else { "defend" };
+        self.enemy_markov_last_action = action.to_string();
+        self.dev_battle_turn += 1;
+
+        let rec = BattleLogRecord {
+            battle_id: "dev_markov_duel".to_string(),
+            turn_no: self.dev_battle_turn,
+            enemy_action: action.to_string(),
+            prob_attack: next_probs[0],
+            prob_defend: next_probs[1],
+        };
+        self.battle_logs.push(rec.clone());
+        if self.battle_logs.len() > 40 {
+            self.battle_logs.remove(0);
+        }
+        serde_json::to_string(&rec).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// [SPRINT 3 - BAB 5]: Reset enemy Markov chain back to x(0) = [1.0, 0.0].
+    pub fn dev_reset_enemy_markov(&mut self) {
+        self.enemy_markov_probs = [1.0, 0.0];
+        self.enemy_markov_history = vec![[1.0, 0.0]];
+        self.enemy_markov_last_action = "attack".to_string();
+        self.dev_battle_turn = 0;
+    }
+
+    /// [SPRINT 3 - BAB 5 - TUGAS 2]: Compute stationary eigenvector pi (P*pi = pi) and verify residual |P*pi - pi|.
+    pub fn dev_compute_stationary_json(&self) -> String {
+        let pi = markov_stationary(ENEMY_TRANSITION);
+        let p_pi = markov_advance(pi, ENEMY_TRANSITION);
+        let max_diff = (p_pi[0] - pi[0]).abs().max((p_pi[1] - pi[1]).abs());
+        #[derive(Serialize)]
+        struct StationaryRes {
+            pi: [f64; 2],
+            p_pi: [f64; 2],
+            max_diff: f64,
+        }
+        serde_json::to_string(&StationaryRes { pi, p_pi, max_diff })
+            .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// [SPRINT 3 - BAB 5 - HYBRID CAPTURE]: Enforces 0 < HP <= 50% max_HP before recording into player_catches.
+    pub fn dev_test_capture_check(&mut self, catch_id: u8, current_hp: f32, max_hp: f32) -> bool {
+        if !(1..=3).contains(&catch_id) || max_hp <= 0.0 {
+            return false;
+        }
+        let eligible = current_hp > 0.0 && current_hp <= max_hp * 0.5;
+        if eligible && !self.catches.contains(&catch_id) {
+            self.catches.push(catch_id);
+            self.catches.sort();
+        }
+        eligible
+    }
+
+    /// Export full Developer Hub diagnostics snapshot (Bab 4 & Bab 5 matrices, states, history, progression).
+    pub fn dev_get_diagnostics_json(&self) -> String {
+        let next_weather_probs = markov_advance(
+            WEATHER_STATES[usize::from(self.current_weather.min(2))],
+            WEATHER_TRANSITION,
+        );
+        let pi = markov_stationary(ENEMY_TRANSITION);
+        #[derive(Serialize)]
+        struct DevDiag {
+            bridge_open: bool,
+            collected_vectors: Vec<String>,
+            current_weather: u8,
+            weather_matrix: [[f64; 3]; 3],
+            weather_next_probs: [f64; 3],
+            enemy_matrix: [[f64; 2]; 2],
+            enemy_probs: [f64; 2],
+            enemy_history: Vec<[f64; 2]>,
+            enemy_last_action: String,
+            enemy_stationary: [f64; 2],
+            dev_battle_turn: u32,
+            battle_logs_count: usize,
+            will_power: u32,
+            unlocked_supports: Vec<String>,
+            story_supports_unlocked: bool,
+            catches: Vec<u8>,
+            game_minutes: f32,
+            teoni_spawned: bool,
+            teoni_defeated: bool,
+        }
+        serde_json::to_string(&DevDiag {
+            bridge_open: self.bridge_open,
+            collected_vectors: self.collected_vectors.clone(),
+            current_weather: self.current_weather,
+            weather_matrix: WEATHER_TRANSITION,
+            weather_next_probs: next_weather_probs,
+            enemy_matrix: ENEMY_TRANSITION,
+            enemy_probs: self.enemy_markov_probs,
+            enemy_history: self.enemy_markov_history.clone(),
+            enemy_last_action: self.enemy_markov_last_action.clone(),
+            enemy_stationary: pi,
+            dev_battle_turn: self.dev_battle_turn,
+            battle_logs_count: self.battle_logs.len(),
+            will_power: self.will_power,
+            unlocked_supports: self.unlocked_supports.clone(),
+            story_supports_unlocked: self.story_supports_unlocked,
+            catches: self.catches.clone(),
+            game_minutes: self.game_minutes,
+            teoni_spawned: self.teoni_spawned,
+            teoni_defeated: self.teoni_defeated,
+        })
+        .unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Developer shortcut: jump directly to 05:00 and spawn Boss Teoni.
+    pub fn dev_jump_to_teoni(&mut self) {
+        self.game_minutes = TEONI_TRIGGER_MIN;
+        self.stage_status = 0;
+        if !self.teoni_spawned || self.teoni_defeated {
+            self.teoni_spawned = false;
+            self.teoni_defeated = false;
+            self.spawn_teoni_boss();
+        }
+    }
+
+    /// Developer shortcut: defeat active Boss Teoni immediately.
+    pub fn dev_kill_active_teoni(&mut self) -> bool {
+        let mut killed = false;
+        for d in &mut self.demons {
+            if d.kind == DEMON_TEONI && d.hp > 0.0 {
+                d.hp = 0.0;
+                killed = true;
+            }
+        }
+        if killed {
+            self.cleanup_dead_demons();
+            self.will_power = (self.will_power + 50).min(1000);
+        }
+        killed
+    }
+
+    /// Developer shortcut: skip to 07:00 daytime state and activate the 4-Talisman Quest.
+    pub fn dev_skip_to_0700(&mut self) {
+        self.teoni_spawned = true;
+        self.teoni_defeated = true;
+        self.stage_status = 0;
+        self.in_map_2 = false;
+        self.game_minutes = MORNING_COMPLETE_MIN;
+        self.hazards.clear();
+        self.demons.clear();
+        self.activate_talisman_quest();
+    }
+
+    /// Developer shortcut: skip to 18:00 Nightfall Swarm to verify relentless endless demon waves.
+    pub fn dev_skip_to_1800(&mut self) {
+        self.teoni_spawned = true;
+        self.teoni_defeated = true;
+        self.stage_status = 0;
+        self.in_map_2 = false;
+        self.game_minutes = NIGHTFALL_SWARM_MIN;
+        self.hazards.clear();
+        self.activate_talisman_quest();
+        self.nightfall_swarm_timer = 0.25;
+    }
+
+    /// Developer shortcut: adjust Will Power (+delta or set exact value, clamped 0..=1000).
+    pub fn dev_add_will_power(&mut self, delta: i32) -> u32 {
+        let next = (self.will_power as i32 + delta).clamp(0, 1000);
+        self.will_power = next as u32;
+        self.will_power
+    }
+
+    pub fn dev_set_will_power(&mut self, value: u32) -> u32 {
+        self.will_power = value.min(1000);
+        self.will_power
+    }
+
+    /// Developer shortcut: toggle story lock for Support Corps characters.
+    pub fn dev_toggle_story_supports(&mut self) -> bool {
+        self.story_supports_unlocked = !self.story_supports_unlocked;
+        self.story_supports_unlocked
+    }
+
+    /// Unlock a Support Corps ally using 1000 Will Power (requires story lock lifted; resets Will Power to 0!).
+    pub fn unlock_support_with_will_power(&mut self, support_id: &str) -> bool {
+        let id = support_id.to_lowercase();
+        if !matches!(id.as_str(), "nezuko" | "zenitsu" | "inosuke") {
+            return false;
+        }
+        if !self.story_supports_unlocked || self.will_power < 1000 {
+            return false;
+        }
+        if self.unlocked_supports.contains(&id) {
+            return false;
+        }
+        self.will_power = 0;
+        self.unlocked_supports.push(id);
+        self.will_power_dirty = true;
+        self.pending_sfx.push("level_up".to_string());
+        true
+    }
+
+    pub fn ack_phase_c_dirty(&mut self) {
+        self.weather_dirty = false;
+        self.battle_logs_dirty = false;
+        self.catches_dirty = false;
+        self.will_power_dirty = false;
+    }
+
+    /// Developer shortcut: unlock a specific Support character ("nezuko" | "zenitsu" | "inosuke").
+    pub fn dev_unlock_support(&mut self, support_id: &str) -> bool {
+        let id = support_id.to_lowercase();
+        if !matches!(id.as_str(), "nezuko" | "zenitsu" | "inosuke") {
+            return false;
+        }
+        if !self.unlocked_supports.contains(&id) {
+            self.unlocked_supports.push(id);
+            self.pending_sfx.push("level_up".to_string());
+        }
+        true
     }
 
     pub fn get_map_init_json(&self) -> String {
@@ -1865,6 +2898,7 @@ impl GameEngine {
             tiles: self.tiles.clone(),
             buildings: self.buildings.clone(),
             bridges: self.bridges.clone(),
+            exit_bridge: self.exit_bridge.clone(),
             props: self.props.clone(),
             lanterns: self.lanterns.clone(),
             canopies: self.canopies.clone(),
@@ -1897,6 +2931,13 @@ impl GameEngine {
         self.heavy_combo_step = 0;
         self.attack_timer = 0.0;
         self.attack_swing_anim = 0.0;
+        self.attack_anim_elapsed = 0.0;
+        self.attack_anim_duration = 0.0;
+        self.attack_anim_hit_time = 0.15;
+        self.attack_anim_heavy = false;
+        self.attack_anim_dash = false;
+        self.attack_anim_variation = 0;
+        self.parry_flash_timer = 0.0;
         self.pending_attack = None;
         self.combo_reset_timer = 0.0;
         self.rhythm_window_timer = 0.0;
@@ -1917,22 +2958,45 @@ impl GameEngine {
         self.constant_flux_target_id = None;
         self.move_dir = Vec2::new(0.0, -1.0);
         self.hinokami_timer = 0.0;
+        self.flame_burst_light_timer = 0.0;
+        self.flame_burst_light_pos = self.player_pos;
+        self.flame_burst_light_scale = 1.0;
         self.cinematic_timer = 0.0;
-        self.cam_zoom = 1.0;
+        self.cam_zoom = 1.15;
         self.cam_focus = self.player_pos;
+        self.cam_focus_weight = 0.0;
         self.cinematic_grade = 0.0;
+        self.stealth_prox_smooth = 0.0;
+        self.time_scale_smooth = 1.0;
         self.exec_state = ExecutionState::default();
         self.parry_flashes.clear();
         self.struggle = StruggleState::default();
         self.stealth_thread = StealthThread::default();
         self.camp_anchor = self.player_pos;
         self.camp_timer = 0.0;
+        self.camp_warning_shown = false;
+        self.camp_warning_trigger = false;
+        self.parry_tutorial_trigger = false;
         self.anti_camp_waves = 0;
         self.teoni_spawned = false;
         self.teoni_defeated = false;
         self.died_during_boss = false;
         self.boss_banner = 0.0;
+        self.talisman_quest_active = false;
+        self.talismans.clear();
+        self.active_sensed_talisman_id = None;
+        self.talismans_dirty = false;
+        self.in_map_2 = false;
+        self.teoni_save_prompt_timer = 0.0;
+        self.focused_sense_active = false;
+        self.focused_sense_interrupted = false;
+        self.nightfall_swarm_timer = 0.0;
         self.game_minutes = 0.0;
+        self.last_weather_half_day = 0;
+        self.weather_dirty = false;
+        self.battle_logs_dirty = false;
+        self.catches_dirty = false;
+        self.will_power_dirty = false;
         self.spawn_timer = 6.0;
         self.stage_status = 0;
         self.paused = false;
@@ -1964,60 +3028,84 @@ impl GameEngine {
         }
         self.snap_camera();
 
-        // Populate expanded 192x192 Mount Fujikasane Forest with 3 encounter personalities (Ambusher, Watcher, Unaware Patrol)
-        // All initial demons kept > 165px from Central Torii Spawn (96, 100) so entry is calm and clean!
-        let world_patrols: &[(u8, u8, (f32, f32), (f32, f32))] = &[
-            // North & NW Winding Trail toward Frozen Lake
-            (DEMON_NORMAL, PERS_PATROL, (84.0, 82.0), (76.0, 74.0)),
-            (DEMON_NORMAL, PERS_WATCHER, (112.0, 94.0), (120.0, 94.0)),
-            (DEMON_SWIFT, PERS_AMBUSHER, (96.0, 72.0), (96.0, 56.0)),
-            // West Bridge & Woodcutter's Cabin
-            (DEMON_NORMAL, PERS_PATROL, (62.0, 102.0), (54.0, 108.0)),
-            (DEMON_SWIFT, PERS_PATROL, (48.0, 94.0), (48.0, 82.0)),
-            (DEMON_BRUTE, PERS_WATCHER, (40.0, 112.0), (48.0, 118.0)),
-            // Frozen Lake Shore (NW)
-            (DEMON_NORMAL, PERS_PATROL, (64.0, 58.0), (66.0, 46.0)),
-            (DEMON_SWIFT, PERS_AMBUSHER, (52.0, 68.0), (42.0, 64.0)),
-            (DEMON_BRUTE, PERS_PATROL, (52.0, 38.0), (64.0, 40.0)),
-            // East Trail & Ruined Mountain Shrine
-            (DEMON_NORMAL, PERS_WATCHER, (128.0, 90.0), (144.0, 90.0)),
-            (DEMON_BRUTE, PERS_PATROL, (142.0, 98.0), (136.0, 108.0)),
-            (DEMON_SWIFT, PERS_AMBUSHER, (148.0, 72.0), (142.0, 62.0)),
-            // South River Crossings & Wisteria Guardhouse (SE)
-            (DEMON_NORMAL, PERS_PATROL, (114.0, 134.0), (124.0, 144.0)),
-            (DEMON_SWIFT, PERS_PATROL, (138.0, 148.0), (146.0, 138.0)),
-            // SW Weathered Tea Shed & Southern Trail
-            (DEMON_NORMAL, PERS_PATROL, (64.0, 148.0), (54.0, 158.0)),
-            (DEMON_BRUTE, PERS_WATCHER, (84.0, 146.0), (96.0, 152.0)),
-            // Northern Ridge & NE Mossy Watchtower Cottage
-            (DEMON_BRUTE, PERS_WATCHER, (96.0, 38.0), (108.0, 38.0)),
-            (DEMON_SWIFT, PERS_AMBUSHER, (134.0, 42.0), (146.0, 50.0)),
-        ];
+        // Phase 1.2: True Per-Run Randomized Forest Demon Spawning across validated walkable tiles!
+        // Never spawns inside trees, water, houses, lanterns, or within 210px of Tanjiro/Central Torii.
+        let mut spawned_anchors: Vec<Vec2> = Vec::with_capacity(18);
+        let torii_p = Vec2::new(self.torii[0], self.torii[1]);
+        let desired_initial = 18usize;
+        let mut attempts = 0usize;
+        while spawned_anchors.len() < desired_initial && attempts < 1800 {
+            attempts += 1;
+            // First 5 demons spawn in a randomized mid-ring (215..420px from player) so early exploration is lively
+            // while remaining 13 span the entire 192x192 forest — all strictly randomized per run!
+            let p1 = if spawned_anchors.len() < 5 && attempts < 700 {
+                let ang = self.rng.range(0.0, PI * 2.0);
+                let rad = self.rng.range(215.0, 420.0);
+                let tx = ((self.player_pos.x + ang.cos() * rad) / TILE_SIZE).floor().clamp(16.0, (MAP_W - 16) as f32);
+                let ty = ((self.player_pos.y + ang.sin() * rad) / TILE_SIZE).floor().clamp(28.0, (MAP_H - 14) as f32);
+                Vec2::new((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE)
+            } else {
+                let tx = self.rng.range(16.0, (MAP_W - 16) as f32).floor();
+                let ty = self.rng.range(28.0, (MAP_H - 14) as f32).floor();
+                Vec2::new((tx + 0.5) * TILE_SIZE, (ty + 0.5) * TILE_SIZE)
+            };
+            if p1.sub(self.player_pos).norm() < 210.0 || p1.sub(torii_p).norm() < 180.0 {
+                continue;
+            }
+            if self.hits_wall(p1.x, p1.y)
+                || self.hits_wall(p1.x + 8.0, p1.y)
+                || self.hits_wall(p1.x - 8.0, p1.y)
+                || self.hits_wall(p1.x, p1.y + 8.0)
+                || self.hits_wall(p1.x, p1.y - 8.0)
+            {
+                continue;
+            }
+            let in_building = self.buildings.iter().any(|b| {
+                p1.x >= b.roof_x - 12.0
+                    && p1.x <= b.roof_x + b.roof_w + 12.0
+                    && p1.y >= b.roof_y - 12.0
+                    && p1.y <= b.roof_y + b.roof_h + 12.0
+            });
+            if in_building {
+                continue;
+            }
+            let near_lantern = self
+                .lanterns
+                .iter()
+                .any(|l| Vec2::new(l.x, l.y).sub(p1).norm() < 24.0);
+            if near_lantern {
+                continue;
+            }
+            let min_spacing = if attempts < 900 { 130.0 } else { 75.0 };
+            if spawned_anchors.iter().any(|&o| o.sub(p1).norm() < min_spacing) {
+                continue;
+            }
 
-        for &(kind, pers, (ax, ay), (bx, by)) in world_patrols {
-            // Find nearest safe walkable tile around the patrol anchor so every demon spawns cleanly on winding trails!
-            let mut p1 = Vec2::new(ax * TILE_SIZE, ay * TILE_SIZE);
-            if self.hits_wall(p1.x, p1.y) {
-                'search: for rad in 1..=6i32 {
-                    for oy in -rad..=rad {
-                        for ox in -rad..=rad {
-                            let cand = Vec2::new((ax + ox as f32) * TILE_SIZE, (ay + oy as f32) * TILE_SIZE);
-                            if !self.hits_wall(cand.x, cand.y) {
-                                p1 = cand;
-                                break 'search;
-                            }
-                        }
-                    }
-                }
-            }
-            let p2 = Vec2::new(bx * TILE_SIZE, by * TILE_SIZE);
-            if !self.hits_wall(p1.x, p1.y) {
-                self.spawn_demon_at(kind, pers, p1, p2);
-            }
+            let roll_k = self.rng.next_f32();
+            let kind = if roll_k < 0.46 {
+                DEMON_NORMAL
+            } else if roll_k < 0.78 {
+                DEMON_SWIFT
+            } else {
+                DEMON_BRUTE
+            };
+            let pers = match self.rng.next_u64() % 3 {
+                0 => PERS_AMBUSHER,
+                1 => PERS_WATCHER,
+                _ => PERS_PATROL,
+            };
+            let patrol_ang = self.rng.range(0.0, PI * 2.0);
+            let patrol_dist = self.rng.range(72.0, 148.0);
+            let p2 = Vec2::new(
+                (p1.x + patrol_ang.cos() * patrol_dist).clamp(64.0, WORLD_W - 64.0),
+                (p1.y + patrol_ang.sin() * patrol_dist).clamp(64.0, WORLD_H - 64.0),
+            );
+            spawned_anchors.push(p1);
+            self.spawn_demon_at(kind, pers, p1, p2);
         }
     }
 
-    /// Boss Death Checkpoint (Section 2.4): restart at 04:00 (1 in-game hour before Teoni appears!)
+    /// Boss Death Checkpoint (Phase 1.1): restart at 04:30 (30 real seconds before Teoni appears at 05:00!)
     pub fn restart_before_boss(&mut self) {
         self.start_world(true);
         self.game_minutes = BOSS_CHECKPOINT_MIN;
@@ -2042,7 +3130,25 @@ impl GameEngine {
     }
 
     pub fn set_game_minutes(&mut self, minutes: f32) {
-        self.game_minutes = minutes.clamp(0.0, MORNING_COMPLETE_MIN);
+        self.game_minutes = minutes.clamp(0.0, MAX_DAY_MIN);
+        if self.teoni_defeated && self.game_minutes >= MORNING_COMPLETE_MIN && !self.talisman_quest_active {
+            self.activate_talisman_quest();
+        }
+    }
+
+    pub fn ack_camp_warning(&mut self) {
+        self.camp_warning_trigger = false;
+    }
+
+    pub fn ack_parry_tutorial(&mut self) {
+        self.parry_tutorial_trigger = false;
+    }
+
+    pub fn set_parry_tutorial_seen(&mut self, seen: bool) {
+        self.parry_tutorial_shown = seen;
+        if seen {
+            self.parry_tutorial_trigger = false;
+        }
     }
 
     pub fn set_ult(&mut self, val: f32) {
@@ -2118,10 +3224,15 @@ impl GameEngine {
         }
         if just_pressed {
             let imminent_threat = self.has_imminent_enemy_attack();
-            if !imminent_threat && self.hp < self.max_hp() - 0.5 && self.find_nearby_herb().is_some() {
-                if self.trigger_interact() {
-                    return;
-                }
+            if !imminent_threat && self.find_nearby_talisman(38.0).is_some() && self.trigger_interact() {
+                return;
+            }
+            if !imminent_threat
+                && self.hp < self.max_hp() - 0.5
+                && self.find_nearby_herb().is_some()
+                && self.trigger_interact()
+            {
+                return;
             }
         }
         self.set_guard_state(held, just_pressed);
@@ -2130,6 +3241,10 @@ impl GameEngine {
     pub fn trigger_interact(&mut self) -> bool {
         if self.paused || self.stage_status != 0 || self.struggle.active || self.player_stun_timer > 0.0 {
             return false;
+        }
+        if let Some(t_idx) = self.find_nearby_talisman(38.0) {
+            self.collect_talisman_idx(t_idx);
+            return true;
         }
         let Some(herb_idx) = self.find_nearby_herb() else {
             return false;
@@ -2166,6 +3281,7 @@ impl GameEngine {
                 emissive: true,
                 life: 0.48,
                 max_life: 0.48,
+                kind: 0,
             });
         }
         true
@@ -2269,6 +3385,7 @@ impl GameEngine {
                 emissive: self.hinokami_timer > 0.0,
                 life: 0.25,
                 max_life: 0.25,
+                kind: if self.hinokami_timer > 0.0 { 3 } else { 0 },
             });
         }
     }
@@ -2450,36 +3567,71 @@ impl GameEngine {
         self.elapsed += real_dt;
         self.level_up_banner = (self.level_up_banner - real_dt).max(0.0);
         self.boss_banner = (self.boss_banner - real_dt).max(0.0);
+        self.teoni_save_prompt_timer = (self.teoni_save_prompt_timer - real_dt).max(0.0);
         self.hit_flash = (self.hit_flash - real_dt).max(0.0);
         self.screen_shake = (self.screen_shake - real_dt * 18.0).max(0.0);
         self.wall_contact_timer = (self.wall_contact_timer - real_dt).max(0.0);
 
-        // Smooth camera zoom & cinematic color grading (Execution, Struggle, AND Dynamic Stealth Thread Proximity!)
-        let stealth_prox = if self.stealth_thread.active {
+        // Map 2 blank placeholder pauses Map 1 world simulation cleanly while keeping ESC / Return accessible
+        if self.in_map_2 {
+            self.attack_just_pressed = false;
+            self.heavy_just_pressed = false;
+            self.guard_just_pressed = false;
+            return;
+        }
+
+        // Frame-rate-independent exponential smoothing for camera zoom, cinematic grade,
+        // stealth proximity, and time-scale (silky smooth across Red Thread, Focused Sense & Stealth Kill!)
+        let raw_stealth_prox = if self.stealth_thread.active {
             self.stealth_thread.proximity
         } else {
             0.0
         };
+        let prox_alpha = 1.0 - (-7.5 * real_dt).exp();
+        self.stealth_prox_smooth += (raw_stealth_prox - self.stealth_prox_smooth) * prox_alpha;
+        if !self.stealth_thread.active && self.stealth_prox_smooth < 0.002 {
+            self.stealth_prox_smooth = 0.0;
+        }
+
         let in_exec = self.exec_state.stage != EXEC_NONE;
+        // Phase 2.2: Slight default camera zoom-in (1.15x) so Tanjiro's animations, 2x trees & buildings shine!
         let target_zoom = if in_exec {
-            if self.exec_state.stage == EXEC_SLEB { 1.26 } else { 1.22 }
-        } else if self.cinematic_timer > 0.0 || self.struggle.active {
-            1.22
-        } else if stealth_prox > 0.01 {
-            1.0 + 0.14 * stealth_prox
+            if self.exec_state.stage == EXEC_SLEB { 1.36 } else { 1.32 }
+        } else if self.cinematic_timer > 0.0 || self.struggle.active || self.focused_sense_active {
+            1.32
+        } else if self.stealth_prox_smooth > 0.005 {
+            1.15 + 0.14 * self.stealth_prox_smooth
         } else {
-            1.0
+            1.15
         };
         let target_grade = if in_exec || self.cinematic_timer > 0.0 || self.struggle.active {
             1.0
-        } else if stealth_prox > 0.01 {
-            0.55 * stealth_prox
+        } else if self.stealth_prox_smooth > 0.005 {
+            0.55 * self.stealth_prox_smooth
         } else {
             0.0
         };
-        let zoom_rate = (8.5 * real_dt).min(1.0);
-        self.cam_zoom += (target_zoom - self.cam_zoom) * zoom_rate;
-        self.cinematic_grade += (target_grade - self.cinematic_grade) * zoom_rate;
+        let zoom_alpha = 1.0 - (-6.8 * real_dt).exp();
+        self.cam_zoom += (target_zoom - self.cam_zoom) * zoom_alpha;
+        self.cinematic_grade += (target_grade - self.cinematic_grade) * zoom_alpha;
+
+        let target_time_scale = if in_exec {
+            match self.exec_state.stage {
+                EXEC_LEAD_IN => 0.45,
+                EXEC_SLEB => 0.22,
+                _ => 0.65,
+            }
+        } else if self.cinematic_timer > 0.0 {
+            0.28
+        } else if self.focused_sense_active {
+            0.22
+        } else if self.stealth_prox_smooth > 0.005 {
+            1.0 - 0.35 * self.stealth_prox_smooth
+        } else {
+            1.0
+        };
+        let ts_alpha = 1.0 - (-7.2 * real_dt).exp();
+        self.time_scale_smooth += (target_time_scale - self.time_scale_smooth) * ts_alpha;
 
         // Tick dynamic yellow Parry Flash WebGL2 lights (even during hit-stop/cinematics!)
         self.parry_flashes.retain_mut(|f| {
@@ -2526,22 +3678,19 @@ impl GameEngine {
             return;
         }
 
-        // Time dilation: Post-execution slow-mo OR dynamic Stealth Red Thread proximity slow-down!
-        let dt = if self.cinematic_timer > 0.0 {
+        // Time dilation: smooth exponential ramp for Post-execution slow-mo & Stealth Red Thread slow-down!
+        if self.cinematic_timer > 0.0 {
             self.cinematic_timer = (self.cinematic_timer - real_dt).max(0.0);
-            real_dt * 0.25
-        } else if stealth_prox > 0.01 {
-            real_dt * (1.0 - 0.35 * stealth_prox)
-        } else {
-            real_dt
-        };
+        }
+        let dt = real_dt * self.time_scale_smooth.clamp(0.18, 1.0);
 
         // Dynamic Clock: 1 real sec = 1 in-game minute
-        // Holds at 05:59 while Teoni is alive; resumes through 06:00 -> 07:00 atmospheric sunrise once Teoni falls!
+        // Holds at 05:59 while Teoni is alive; resumes continuously through Dawn (06:00-07:00),
+        // Daytime Talisman Quest (07:00-18:00), and Nightfall Swarm (18:00+) with NO 07:00 cutoff!
         let clock_cap = if self.teoni_spawned && !self.teoni_defeated {
             BOSS_HOLD_MIN
         } else {
-            MORNING_COMPLETE_MIN
+            MAX_DAY_MIN
         };
         self.game_minutes = (self.game_minutes + dt).min(clock_cap);
 
@@ -2549,13 +3698,35 @@ impl GameEngine {
         if self.game_minutes >= TEONI_TRIGGER_MIN && !self.teoni_spawned {
             self.spawn_teoni_boss();
         }
-        // Morning Complete (07:00) Dawn Victory after 1 full minute of sunrise (06:00 - 07:00)!
-        if self.teoni_defeated && self.game_minutes >= MORNING_COMPLETE_MIN {
-            self.stage_status = 1;
+        // [SPRINT 2 - BAB 4]: Activate Daytime Talisman Quest strictly at 07:00 (after 06:00-07:00 sunrise burn!)
+        if self.teoni_defeated && self.game_minutes >= MORNING_COMPLETE_MIN && !self.talisman_quest_active {
             self.highest_stage = self.highest_stage.max(2);
-            self.hit_flash = 0.45;
-            self.pending_sfx.push("dawn_victory".to_string());
-            return;
+            self.activate_talisman_quest();
+        }
+
+        // [SPRINT 3 - BAB 5 - TUGAS 1]: 0.5-Day Automatic 3-State Weather Markov Scheduler (triggers at 00:00 & 12:00!)
+        // Phase 2.5: No natural daytime Fog (06:00-17:59) — if daytime transition samples Foggy (1),
+        // redirect cleanly to Clear (0) or Rain (2) proportional to their Markov probabilities!
+        // (`markov.rs` remains 100% untouched; Developer menu `dev_set_weather(1)` still overrides at any hour!)
+        let cur_half_day = (self.game_minutes / 720.0).floor() as i32;
+        if cur_half_day != self.last_weather_half_day {
+            self.last_weather_half_day = cur_half_day;
+            let basis_vec = WEATHER_STATES[usize::from(self.current_weather.min(2))];
+            let next_probs = markov_advance(basis_vec, WEATHER_TRANSITION);
+            let (mut next_state, mut next_seed) = markov_sample(next_probs, self.markov_seed);
+            let is_daytime = self.game_minutes >= SUNRISE_START_MIN && self.game_minutes < NIGHTFALL_SWARM_MIN;
+            if is_daytime && next_state == 1 {
+                let p_clear = next_probs[0].max(0.0);
+                let p_rain = next_probs[2].max(0.0);
+                let denom = (p_clear + p_rain).max(1e-9);
+                let (day_pick, seed2) = markov_sample([p_clear / denom, p_rain / denom], next_seed);
+                next_seed = seed2;
+                next_state = if day_pick == 0 { 0 } else { 2 };
+            }
+            self.markov_seed = next_seed;
+            self.weather_probs = next_probs;
+            self.current_weather = (next_state as u8).min(2);
+            self.weather_dirty = true;
         }
 
         // Lock-On target validation & Aim Vector update
@@ -2577,6 +3748,14 @@ impl GameEngine {
         self.cd_r = (self.cd_r - dt).max(0.0);
         self.attack_timer = (self.attack_timer - dt).max(0.0);
         self.attack_swing_anim = (self.attack_swing_anim - dt).max(0.0);
+        self.parry_flash_timer = (self.parry_flash_timer - dt).max(0.0);
+        if self.attack_anim_duration > 0.0 {
+            self.attack_anim_elapsed += dt;
+            if self.attack_anim_elapsed >= self.attack_anim_duration {
+                self.attack_anim_elapsed = 0.0;
+                self.attack_anim_duration = 0.0;
+            }
+        }
         self.combo_reset_timer = (self.combo_reset_timer - dt).max(0.0);
         self.rhythm_window_timer = (self.rhythm_window_timer - dt).max(0.0);
         self.parry_window_timer = (self.parry_window_timer - dt).max(0.0);
@@ -2619,6 +3798,25 @@ impl GameEngine {
 
         // 1. Movement & Wall Slide + Frozen Lake Momentum
         self.update_player_movement(dt);
+
+        // 1b. Talisman Walkover Pickup & Opened Exit Bridge -> Map 2 Transition
+        if self.talisman_quest_active {
+            if let Some(t_idx) = self.find_nearby_talisman(22.0) {
+                self.collect_talisman_idx(t_idx);
+            }
+        }
+        if self.bridge_open && !self.in_map_2 {
+            let eb = &self.exit_bridge;
+            if self.player_pos.x >= eb.x - 16.0
+                && self.player_pos.x <= eb.x + eb.w + 16.0
+                && self.player_pos.y <= eb.y + 12.0
+            {
+                self.in_map_2 = true;
+                self.focused_sense_active = false;
+                self.pending_sfx.push("ui_upgrade".to_string());
+                return;
+            }
+        }
 
         // 2. Enterable Building Roof Fade (1.0 -> 0.10 over 0.2s)
         self.update_building_roofs(dt);
@@ -2684,14 +3882,37 @@ impl GameEngine {
         let total_mins = self.game_minutes.floor() as u32;
         let clock_hour = ((total_mins / 60) % 24) as u8;
         let clock_min = (total_mins % 60) as u8;
-        // Sunrise begins strictly at 06:00 (360.0) and spans 06:00 -> 07:00 (420.0)!
-        let dawn_progress =
+        // Sunrise 06:00->07:00 (0->1), bright daytime 07:00->17:00 (1.0), sunset/dusk 17:00->18:00 (1->0), night >= 18:00 (0.0)
+        let dawn_progress = if self.game_minutes < SUNRISE_START_MIN {
+            0.0
+        } else if self.game_minutes < MORNING_COMPLETE_MIN {
             ((self.game_minutes - SUNRISE_START_MIN) / (MORNING_COMPLETE_MIN - SUNRISE_START_MIN))
-                .clamp(0.0, 1.0);
+                .clamp(0.0, 1.0)
+        } else if self.game_minutes < DUSK_START_MIN {
+            1.0
+        } else if self.game_minutes < NIGHTFALL_SWARM_MIN {
+            (1.0 - (self.game_minutes - DUSK_START_MIN) / (NIGHTFALL_SWARM_MIN - DUSK_START_MIN))
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
 
-        // Clean concise Objective text (Section 4.2): "Survive until dawn" -> "Defeat Teoni" during Boss fight
-        let objective = if self.teoni_defeated {
-            "Survive until dawn".to_string()
+        // Dynamic live Objective text tracking Survival -> Teoni -> 07:00 Talisman Quest -> Fog Exit Bridge -> Map 2
+        let objective = if self.in_map_2 {
+            "Area Under Development — Map 2".to_string()
+        } else if self.talisman_quest_active {
+            if self.bridge_open {
+                "Cross the Exit Bridge to Map 2".to_string()
+            } else if self.collected_vectors.len() >= 4 {
+                "Clear the Fog at the Exit Bridge".to_string()
+            } else {
+                format!(
+                    "Find the 4 Talismans ({}/4)",
+                    self.collected_vectors.len().min(4)
+                )
+            }
+        } else if self.teoni_defeated {
+            "Wait for Sunrise (07:00)".to_string()
         } else if self.game_minutes >= TEONI_TRIGGER_MIN || self.teoni_spawned {
             "Defeat Teoni".to_string()
         } else {
@@ -2704,8 +3925,8 @@ impl GameEngine {
         let vis_min_y = self.cam_pos.y - 32.0;
         let vis_max_y = self.cam_pos.y + VIEW_H + 32.0;
 
-        // Night-Only Telegraph Glints: active strictly < 06:00 (Section 2.3)!
-        let is_night = self.game_minutes < SUNRISE_START_MIN;
+        // Night-Only Telegraph Glints: active strictly < 06:00 or >= 18:00 Nightfall Swarm!
+        let is_night = self.game_minutes < SUNRISE_START_MIN || self.game_minutes >= NIGHTFALL_SWARM_MIN;
         let p_power = (self.player_atk() + self.player_def() + self.player_agi()).max(20.0);
         let (player_vib_x, player_vib_y) = if self.exec_state.stage == EXEC_SLEB {
             (
@@ -2756,7 +3977,7 @@ impl GameEngine {
                 r: 1.0,
                 g: 0.45,
                 b: 0.12,
-                intensity: 1.45,
+                intensity: 1.38,
             });
         } else if self.has_light_item {
             lights.push(LightEmit {
@@ -2768,6 +3989,46 @@ impl GameEngine {
                 b: 0.25,
                 intensity: 1.05,
             });
+        }
+        // Brief warm Flame/Hinokami skill burst light (intensity capped <= 1.50 so sprites never wash out!)
+        if self.flame_burst_light_timer > 0.0 && lights.len() < 18 {
+            let frac = (self.flame_burst_light_timer / 0.36).clamp(0.0, 1.0);
+            let sc = self.flame_burst_light_scale.clamp(1.0, 2.0);
+            lights.push(LightEmit {
+                x: self.flame_burst_light_pos.x,
+                y: self.flame_burst_light_pos.y - 6.0,
+                radius: (135.0 + 40.0 * sc) * (0.75 + 0.25 * frac),
+                r: 1.0,
+                g: 0.42,
+                b: 0.10,
+                intensity: (1.10 + 0.20 * sc) * frac,
+            });
+        }
+
+        // Frustum-culled Vector Talisman warm golden lights (STRICTLY revealed & uncollected talismans only!)
+        if self.talisman_quest_active {
+            for t in &self.talismans {
+                if !t.revealed || t.collected || lights.len() >= 18 {
+                    continue;
+                }
+                if t.x + 90.0 < self.cam_pos.x
+                    || t.x - 90.0 > self.cam_pos.x + VIEW_W
+                    || t.y + 90.0 < self.cam_pos.y
+                    || t.y - 90.0 > self.cam_pos.y + VIEW_H
+                {
+                    continue;
+                }
+                let pulse = 1.0 + (self.elapsed * 4.5).sin() * 0.14;
+                lights.push(LightEmit {
+                    x: t.x,
+                    y: t.y - 4.0,
+                    radius: 82.0 * pulse,
+                    r: 0.96,
+                    g: 0.82,
+                    b: 0.42,
+                    intensity: 1.05 * pulse,
+                });
+            }
         }
 
         // Frustum-culled Stone & Wisteria Lantern lights
@@ -3035,6 +4296,14 @@ impl GameEngine {
                 || self.attack_swing_anim > 0.0
                 || self.exec_state.stage != EXEC_NONE
                 || self.constant_flux_timer > 0.0,
+            attack_anim_active: self.attack_anim_duration > 0.0,
+            attack_anim_elapsed: self.attack_anim_elapsed,
+            attack_anim_duration: self.attack_anim_duration,
+            attack_anim_hit_time: self.attack_anim_hit_time,
+            attack_anim_heavy: self.attack_anim_heavy,
+            attack_anim_dash: self.attack_anim_dash,
+            attack_anim_variation: self.attack_anim_variation,
+            parry_flash_timer: self.parry_flash_timer,
             aim_x: self.aim_dir.x,
             aim_y: self.aim_dir.y,
             move_dir_x: self.move_dir.x,
@@ -3077,6 +4346,31 @@ impl GameEngine {
             stealth_thread: self.stealth_thread.clone(),
             boss: boss_info,
             camp_timer: self.camp_timer,
+            camp_warning_trigger: self.camp_warning_trigger,
+            parry_tutorial_trigger: self.parry_tutorial_trigger,
+            bridge_open: self.bridge_open,
+            collected_vectors: self.collected_vectors.clone(),
+            talisman_quest_active: self.talisman_quest_active,
+            talismans: self.talismans.clone(),
+            active_sensed_talisman_id: self.active_sensed_talisman_id.clone(),
+            talismans_dirty: self.talismans_dirty,
+            near_exit_bridge: self.is_near_exit_bridge(),
+            exit_bridge: self.exit_bridge.clone(),
+            in_map_2: self.in_map_2,
+            teoni_save_prompt_timer: self.teoni_save_prompt_timer,
+            nightfall_swarm_active: self.game_minutes >= NIGHTFALL_SWARM_MIN && !self.in_map_2,
+            focused_sense_active: self.focused_sense_active,
+            focused_sense_interrupted: self.focused_sense_interrupted,
+            current_weather: self.current_weather,
+            weather_dirty: self.weather_dirty,
+            battle_logs_dirty: self.battle_logs_dirty,
+            catches_dirty: self.catches_dirty,
+            will_power_dirty: self.will_power_dirty,
+            will_power: self.will_power,
+            unlocked_supports: self.unlocked_supports.clone(),
+            story_supports_unlocked: self.story_supports_unlocked,
+            catches: self.catches.clone(),
+            location_name: self.get_location_name(),
             player_level: self.player_level,
             player_exp: self.player_exp,
             exp_to_next: self.exp_to_next_level(),
@@ -3241,7 +4535,7 @@ impl GameEngine {
     }
 
     fn move_speed(&self) -> f32 {
-        let base = 98.0 + self.stats.agility as f32 * 6.5;
+        let base = 98.0;
         // Forced tense walking pace while tracking Stealth Red Thread (Section 2.5)!
         if self.stealth_thread.active {
             return base * 0.46;
@@ -3356,6 +4650,9 @@ impl GameEngine {
             if d.asleep || d.ai_state != AI_STUNNED || d.stun_timer <= 0.0 {
                 continue;
             }
+            if self.wall_blocks_segment(self.player_pos, d.pos).is_some() {
+                continue;
+            }
             let dist = d.pos.sub(self.player_pos).norm();
             if dist <= best_d + d.radius {
                 best_d = dist;
@@ -3409,8 +4706,429 @@ impl GameEngine {
         self.tiles[ty * MAP_W + tx]
     }
 
+    fn hits_solid_prop_in_grid(grid: &[Vec<[f32; 3]>], cx: f32, cy: f32) -> bool {
+        const ENTITY_R: f32 = 5.0;
+        let grid_w = MAP_W / CHUNK_TILES;
+        let grid_h = MAP_H / CHUNK_TILES;
+        let cell_px = (CHUNK_TILES as f32) * TILE_SIZE;
+        let gx = (cx / cell_px).floor().clamp(0.0, (grid_w - 1) as f32) as usize;
+        let gy = (cy / cell_px).floor().clamp(0.0, (grid_h - 1) as f32) as usize;
+        for c in &grid[gy * grid_w + gx] {
+            let dx = cx - c[0];
+            let dy = cy - c[1];
+            let r = c[2] + ENTITY_R;
+            if dx * dx + dy * dy < r * r {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn hits_solid_prop(&self, cx: f32, cy: f32) -> bool {
+        Self::hits_solid_prop_in_grid(&self.collider_grid, cx, cy)
+    }
+
     fn hits_wall(&self, cx: f32, cy: f32) -> bool {
-        hits_wall_tiles(&self.tiles, cx, cy)
+        if hits_wall_world(&self.tiles, &self.bridges, cx, cy) {
+            return true;
+        }
+        // Phase 2.6: Solid collision hitboxes for Stone/Wisteria Lanterns & Solid Environmental Decorations!
+        // (Medicinal herbs stay completely walkable & untouched!)
+        if self.hits_solid_prop(cx, cy) {
+            return true;
+        }
+        // Dense mystical fog wall strictly blocks the Northern Exit Bridge until opened!
+        if !self.bridge_open {
+            let eb = &self.exit_bridge;
+            if cx + 6.0 >= eb.x - 4.0
+                && cx - 6.0 <= eb.x + eb.w + 4.0
+                && cy - 6.0 <= eb.y + eb.h - 2.0
+                && cy + 6.0 >= eb.y - 24.0
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// [SPRINT 2 - BAB 4]: Activate 07:00 Daytime Talisman Quest and spawn 4 BFS-reachable Vector Talismans.
+    fn activate_talisman_quest(&mut self) {
+        self.talisman_quest_active = true;
+        if self.talismans.is_empty() {
+            self.spawn_reachable_talismans();
+        } else {
+            for t in &mut self.talismans {
+                t.collected = self.collected_vectors.iter().any(|id| id == &t.id);
+            }
+        }
+        self.pending_sfx.push("ui_upgrade".to_string());
+    }
+
+    /// Flood-fill BFS from the main forest trail to guarantee all 4 Vector Talismans spawn
+    /// strictly on reachable, non-water, non-building, non-blocked forest tiles!
+    fn spawn_reachable_talismans(&mut self) {
+        let mut visited = vec![false; MAP_W * MAP_H];
+        let mut queue = VecDeque::new();
+        let start_tx = (SPAWN_TILE_X as usize).clamp(4, MAP_W - 5);
+        let start_ty = (SPAWN_TILE_Y as usize).clamp(4, MAP_H - 5);
+        visited[start_ty * MAP_W + start_tx] = true;
+        queue.push_back((start_tx, start_ty));
+
+        let mut reachable_quads: [Vec<(f32, f32)>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+        let mut all_reachable: Vec<(f32, f32)> = Vec::new();
+        let torii = Vec2::new(self.torii[0], self.torii[1]);
+
+        while let Some((tx, ty)) = queue.pop_front() {
+            let cx = (tx as f32 + 0.5) * TILE_SIZE;
+            let cy = (ty as f32 + 0.5) * TILE_SIZE;
+
+            // Eligible spawn spot: open walkable forest ground (not inside buildings, props/lanterns, exit gorge, or Torii)
+            if (26..=MAP_H - 12).contains(&ty) && (14..=MAP_W - 14).contains(&tx) {
+                let inside_building = self.buildings.iter().any(|b| {
+                    cx >= b.roof_x - 12.0
+                        && cx <= b.roof_x + b.roof_w + 12.0
+                        && cy >= b.roof_y - 12.0
+                        && cy <= b.roof_y + b.roof_h + 12.0
+                });
+                let on_bridge = self.bridges.iter().any(|br| {
+                    cx >= br.x - 10.0 && cx <= br.x + br.w + 10.0 && cy >= br.y - 10.0 && cy <= br.y + br.h + 10.0
+                });
+                let dist_torii = Vec2::new(cx, cy).sub(torii).norm();
+                if !inside_building
+                    && !on_bridge
+                    && dist_torii > 140.0
+                    && !self.hits_solid_prop(cx, cy)
+                    && !hits_wall_world(&self.tiles, &self.bridges, cx + 6.0, cy)
+                    && !hits_wall_world(&self.tiles, &self.bridges, cx - 6.0, cy)
+                    && !hits_wall_world(&self.tiles, &self.bridges, cx, cy + 6.0)
+                    && !hits_wall_world(&self.tiles, &self.bridges, cx, cy - 6.0)
+                {
+                    let qx = usize::from(tx >= MAP_W / 2);
+                    let qy = usize::from(ty >= MAP_H / 2);
+                    reachable_quads[qy * 2 + qx].push((cx, cy));
+                    all_reachable.push((cx, cy));
+                }
+            }
+
+            const DIRS: [(isize, isize); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+            for (dx, dy) in DIRS {
+                let nx = tx as isize + dx;
+                let ny = ty as isize + dy;
+                if nx < 4 || ny < 22 || nx >= (MAP_W - 4) as isize || ny >= (MAP_H - 4) as isize {
+                    continue;
+                }
+                let (ux, uy) = (nx as usize, ny as usize);
+                let idx = uy * MAP_W + ux;
+                if visited[idx] {
+                    continue;
+                }
+                let ncx = (ux as f32 + 0.5) * TILE_SIZE;
+                let ncy = (uy as f32 + 0.5) * TILE_SIZE;
+                if !hits_wall_world(&self.tiles, &self.bridges, ncx, ncy) {
+                    visited[idx] = true;
+                    queue.push_back((ux, uy));
+                }
+            }
+        }
+
+        let mut chosen: Vec<(f32, f32)> = Vec::with_capacity(4);
+        let min_dists = [420.0f32, 260.0, 120.0, 0.0];
+        // Try picking one randomized spot per quadrant so the 4 talismans span the entire forest!
+        for quad in &reachable_quads {
+            let pool = if !quad.is_empty() {
+                quad
+            } else {
+                &all_reachable
+            };
+            if pool.is_empty() {
+                continue;
+            }
+            let mut picked = None;
+            'dist_try: for &min_d in &min_dists {
+                for _ in 0..64 {
+                    let cand = pool[(self.rng.next_u64() as usize) % pool.len()];
+                    let ok = chosen
+                        .iter()
+                        .all(|&(ox, oy)| Vec2::new(cand.0 - ox, cand.1 - oy).norm() >= min_d);
+                    if ok {
+                        picked = Some(cand);
+                        break 'dist_try;
+                    }
+                }
+            }
+            if let Some(pos) = picked {
+                chosen.push(pos);
+            }
+        }
+
+        // Fallback safety in case any quadrant was empty
+        while chosen.len() < 4 && !all_reachable.is_empty() {
+            let cand = all_reachable[(self.rng.next_u64() as usize) % all_reachable.len()];
+            chosen.push(cand);
+        }
+
+        self.talismans.clear();
+        for (i, &(lbl, vx, vy)) in VECTOR_TALISMANS.iter().enumerate() {
+            let (px, py) = chosen.get(i).copied().unwrap_or((
+                (SPAWN_TILE_X + (i as f32 - 1.5) * 4.0) * TILE_SIZE,
+                (SPAWN_TILE_Y - 6.0) * TILE_SIZE,
+            ));
+            let already = self.collected_vectors.iter().any(|id| id == lbl);
+            self.talismans.push(TalismanPickup {
+                id: lbl.to_string(),
+                x: px,
+                y: py,
+                vec_x: vx,
+                vec_y: vy,
+                collected: already,
+                revealed: already, // Phase 1.3: Uncollected talismans stay hidden until revealed 1-by-1 via Focused Sense (T)!
+            });
+        }
+    }
+
+    fn find_nearby_talisman(&self, max_dist: f32) -> Option<usize> {
+        if !self.talisman_quest_active {
+            return None;
+        }
+        let mut best = None;
+        let mut best_d = max_dist;
+        for (i, t) in self.talismans.iter().enumerate() {
+            if !t.revealed || t.collected {
+                continue;
+            }
+            let d = Vec2::new(t.x, t.y).sub(self.player_pos).norm();
+            if d < best_d {
+                best_d = d;
+                best = Some(i);
+            }
+        }
+        best
+    }
+
+    fn collect_talisman_idx(&mut self, idx: usize) {
+        if idx >= self.talismans.len() || !self.talismans[idx].revealed || self.talismans[idx].collected {
+            return;
+        }
+        self.talismans[idx].collected = true;
+        let id = self.talismans[idx].id.clone();
+        if self.active_sensed_talisman_id.as_deref() == Some(id.as_str()) {
+            self.active_sensed_talisman_id = None;
+        }
+        let vx = self.talismans[idx].vec_x;
+        let vy = self.talismans[idx].vec_y;
+        let pos = Vec2::new(self.talismans[idx].x, self.talismans[idx].y);
+        if !self.collected_vectors.iter().any(|v| v == &id) {
+            self.collected_vectors.push(id.clone());
+        }
+        self.talismans_dirty = true;
+        self.pending_sfx.push("ui_upgrade".to_string());
+        self.push_text(
+            pos.add(Vec2::new(0.0, -18.0)),
+            &format!("Talisman {id} ({}, {})", vx as i32, vy as i32),
+            "#f4d27a",
+            true,
+        );
+        self.rings.push(RingVfx {
+            pos,
+            radius: 4.0,
+            max_radius: 42.0,
+            color: [244, 210, 122, 240],
+            life: 0.42,
+            max_life: 0.42,
+        });
+        for _ in 0..18 {
+            let a = self.rng.range(0.0, PI * 2.0);
+            let spd = self.rng.range(24.0, 74.0);
+            self.particles.push(Particle {
+                pos,
+                vel: Vec2::new(a.cos() * spd, a.sin() * spd - 22.0),
+                size: 2.4,
+                color: [244, 210, 122, 255],
+                emissive: true,
+                life: 0.55,
+                max_life: 0.55,
+                kind: 1,
+            });
+        }
+    }
+
+    fn is_near_exit_bridge(&self) -> bool {
+        let eb = &self.exit_bridge;
+        self.player_pos.x >= eb.x - 28.0
+            && self.player_pos.x <= eb.x + eb.w + 28.0
+            && self.player_pos.y >= eb.y + eb.h - 16.0
+            && self.player_pos.y <= eb.y + eb.h + 52.0
+    }
+
+    fn unlock_exit_bridge_with_vfx(&mut self) {
+        self.bridge_open = true;
+        self.pending_sfx.push("dawn_victory".to_string());
+        self.screen_shake = self.screen_shake.max(4.5);
+        let eb = self.exit_bridge.clone();
+        let center = Vec2::new(eb.x + eb.w * 0.5, eb.y + eb.h * 0.65);
+        self.rings.push(RingVfx {
+            pos: center,
+            radius: 10.0,
+            max_radius: 110.0,
+            color: [195, 232, 255, 245],
+            life: 0.65,
+            max_life: 0.65,
+        });
+        for _ in 0..42 {
+            let a = self.rng.range(0.0, PI * 2.0);
+            let spd = self.rng.range(36.0, 118.0);
+            self.particles.push(Particle {
+                pos: Vec2::new(
+                    eb.x + self.rng.range(0.0, eb.w),
+                    eb.y + self.rng.range(0.0, eb.h),
+                ),
+                vel: Vec2::new(a.cos() * spd, a.sin() * spd - 16.0),
+                size: 3.4,
+                color: [215, 235, 255, 230],
+                emissive: true,
+                life: 0.85,
+                max_life: 0.85,
+                kind: 4,
+            });
+        }
+    }
+
+    fn wall_blocks_segment(&self, from: Vec2, to: Vec2) -> Option<Vec2> {
+        wall_blocks_segment_raw(&self.tiles, &self.bridges, from, to)
+    }
+
+    fn spawn_wall_impact_sparks(&mut self, pos: Vec2, dir: Vec2) {
+        let rev = dir.scale(-1.0);
+        let base_ang = rev.y.atan2(rev.x);
+        for _ in 0..6 {
+            let a = base_ang + self.rng.range(-1.1, 1.1);
+            let spd = self.rng.range(55.0, 130.0);
+            self.particles.push(Particle {
+                pos,
+                vel: Vec2::new(a.cos() * spd, a.sin() * spd),
+                size: 2.0,
+                color: [255, 234, 172, 245],
+                emissive: true,
+                life: 0.17,
+                max_life: 0.17,
+                kind: 1,
+            });
+        }
+    }
+
+    fn spawn_water_burst(
+        &mut self,
+        pos: Vec2,
+        dir: Vec2,
+        spread_rad: f32,
+        droplets: usize,
+        mists: usize,
+        scale: f32,
+    ) {
+        let base_ang = dir.y.atan2(dir.x);
+        let sc = scale.clamp(0.8, 2.2);
+        for i in 0..droplets {
+            let a = base_ang + self.rng.range(-spread_rad, spread_rad);
+            let spd = self.rng.range(48.0, 148.0) * (0.82 + 0.25 * sc);
+            let foam = i % 3 == 0;
+            let col = if foam {
+                [226, 252, 255, 255]
+            } else if i % 2 == 0 {
+                [76, 224, 255, 255]
+            } else {
+                [24, 138, 232, 245]
+            };
+            self.particles.push(Particle {
+                pos: pos.add(Vec2::new(self.rng.range(-4.0, 4.0) * sc, self.rng.range(-4.0, 4.0) * sc)),
+                vel: Vec2::new(a.cos() * spd, a.sin() * spd - self.rng.range(8.0, 26.0)),
+                size: if foam { 2.0 } else { 2.2 * (0.9 + 0.15 * sc) },
+                color: col,
+                emissive: true,
+                life: self.rng.range(0.24, 0.42),
+                max_life: 0.42,
+                kind: 2,
+            });
+        }
+        for _ in 0..mists {
+            let a = base_ang + self.rng.range(-spread_rad, spread_rad);
+            let spd = self.rng.range(18.0, 56.0) * (0.85 + 0.2 * sc);
+            self.particles.push(Particle {
+                pos: pos.add(Vec2::new(self.rng.range(-6.0, 6.0) * sc, self.rng.range(-6.0, 6.0) * sc)),
+                vel: Vec2::new(a.cos() * spd, a.sin() * spd - 12.0),
+                size: 3.0 * (0.85 + 0.2 * sc),
+                color: [142, 232, 255, 190],
+                emissive: false,
+                life: self.rng.range(0.32, 0.54),
+                max_life: 0.54,
+                kind: 4,
+            });
+        }
+    }
+
+    fn spawn_flame_embers(
+        &mut self,
+        pos: Vec2,
+        dir: Vec2,
+        spread_rad: f32,
+        count: usize,
+        scale: f32,
+    ) {
+        let base_ang = dir.y.atan2(dir.x);
+        let sc = scale.clamp(0.8, 2.2);
+        for i in 0..count {
+            let a = base_ang + self.rng.range(-spread_rad, spread_rad);
+            let spd = self.rng.range(36.0, 138.0) * (0.82 + 0.25 * sc);
+            let col = if i % 4 == 0 {
+                [255, 240, 152, 255]
+            } else if i % 3 == 0 {
+                [235, 62, 28, 255]
+            } else {
+                [255, 132, 34, 255]
+            };
+            self.particles.push(Particle {
+                pos: pos.add(Vec2::new(self.rng.range(-5.0, 5.0) * sc, self.rng.range(-5.0, 5.0) * sc)),
+                vel: Vec2::new(a.cos() * spd, a.sin() * spd - self.rng.range(24.0, 62.0)),
+                size: if i % 4 == 0 { 2.4 } else { 2.0 },
+                color: col,
+                emissive: true,
+                life: self.rng.range(0.34, 0.62),
+                max_life: 0.62,
+                kind: 3,
+            });
+        }
+    }
+
+    fn trigger_flame_burst_light(&mut self, pos: Vec2, scale: f32) {
+        self.flame_burst_light_pos = pos;
+        self.flame_burst_light_scale = scale.clamp(1.0, 2.0);
+        self.flame_burst_light_timer = 0.36;
+    }
+
+    fn cancel_stealth_thread(&mut self) {
+        self.stealth_thread.active = false;
+        self.stealth_thread.in_kill_range = false;
+        self.stealth_thread.proximity = 0.0;
+        self.stealth_thread.gold_timer = 0.0;
+    }
+
+    fn break_stealth_and_alert(&mut self, idx: usize) {
+        if self.stealth_thread.active {
+            self.cancel_stealth_thread();
+        }
+        if idx >= self.demons.len() {
+            return;
+        }
+        let newly = !self.demons[idx].spotted_player;
+        self.demons[idx].spotted_player = true;
+        self.demons[idx].alert_timer = self.demons[idx].alert_timer.max(1.6);
+        if matches!(self.demons[idx].ai_state, AI_PATROL | AI_WATCH) {
+            self.demons[idx].ai_state = AI_CHASE;
+            self.demons[idx].attack_cooldown = self.demons[idx].attack_cooldown.min(0.25);
+        }
+        if newly {
+            self.spotted_count += 1;
+            self.pending_sfx.push("alert".to_string());
+        }
     }
 
     fn update_lock_on_and_aim(&mut self) {
@@ -3491,7 +5209,7 @@ impl GameEngine {
         } else {
             let speed = self.move_speed();
             if tile == TILE_ICE {
-                // Frozen Lake (Tile 2): preserve momentum on release; smooth velocity interpolation on steer
+                // [SPRINT 1 - BAB 3 - TUGAS 2 & 3]: Frozen Lake (Tile 2) — vector momentum preserved on release, unit-normalized steering!
                 if input.norm() > 0.0 {
                     let target = input.normalize().scale(speed * 1.18);
                     let alpha = (4.6 * dt).min(1.0);
@@ -3510,11 +5228,14 @@ impl GameEngine {
                         emissive: true,
                         life: 0.25,
                         max_life: 0.25,
+                        kind: 2,
                     });
                 }
             } else {
+                // [SPRINT 3 - BAB 5]: Rain (weather == 2) adds mild wet ground inertia (gentler than Ice Lake Tile 2!)
                 let target = input.normalize().scale(speed);
-                let alpha = (18.0 * dt).min(1.0);
+                let traction = if self.current_weather == 2 { 9.5 } else { 18.0 };
+                let alpha = (traction * dt).min(1.0);
                 self.player_vel = self
                     .player_vel
                     .add(target.sub(self.player_vel).scale(alpha));
@@ -3524,7 +5245,7 @@ impl GameEngine {
             }
         }
 
-        // Solid obstacle collision via Chapter 3 orthogonal projection (`Vec2::slide_along_wall`)
+        // [SPRINT 1 - BAB 3 - TUGAS 4 & 5]: Solid obstacle collision via orthogonal projection (`project_onto` & `slide_along_wall`)
         let prev_pos = self.player_pos;
         let mut next = self.player_pos.add(self.player_vel.scale(dt));
 
@@ -3685,7 +5406,8 @@ impl GameEngine {
             let dist_off_path = self.dist_to_stealth_corridor();
             self.stealth_thread.corridor_width = corridor_width;
             self.stealth_thread.proximity = (1.0 - dist_off_path / corridor_width.max(1.0)).clamp(0.0, 1.0);
-            self.stealth_thread.in_kill_range = dist_to_demon <= 42.0;
+            self.stealth_thread.in_kill_range =
+                dist_to_demon <= 42.0 && self.wall_blocks_segment(self.player_pos, d_pos).is_none();
 
             // Update dissolving segment index (advancing dissolves behind with crimson particles; backtracking reforms!)
             let mut closest_idx = 0usize;
@@ -3713,15 +5435,15 @@ impl GameEngine {
                             emissive: true,
                             life: 0.34,
                             max_life: 0.34,
+                            kind: 0,
                         });
                     }
                 }
             }
             self.stealth_thread.progress_idx = closest_idx;
 
-            // Subtle camera focus pulled toward demon proportional to proximity
-            let blend_focus = 0.35 * self.stealth_thread.proximity;
-            self.cam_focus = self.player_pos.add(d_pos.sub(self.player_pos).scale(blend_focus));
+            // Smooth camera focus anchored on demon (camera blends smoothly via cam_focus_weight!)
+            self.cam_focus = d_pos;
 
             // Golden Execution Window (1.0s limit): lingering close > 1.0s snaps demon alert & attacks!
             if self.stealth_thread.in_kill_range {
@@ -3778,6 +5500,7 @@ impl GameEngine {
                             emissive: true,
                             life: 0.30,
                             max_life: 0.30,
+                            kind: 1,
                         });
                     }
                 }
@@ -3805,16 +5528,18 @@ impl GameEngine {
         if let Some(idx) = best_idx {
             let d_clone = self.demons[idx].clone();
             if let Some(pts) = self.build_stealth_curve(self.player_pos, &d_clone) {
+                let clear_los = self.wall_blocks_segment(self.player_pos, d_clone.pos).is_none();
                 self.stealth_thread = StealthThread {
                     active: true,
                     demon_id: d_clone.id,
                     points: pts,
                     corridor_width,
-                    in_kill_range: best_dist <= 42.0,
-                    proximity: 1.0,
+                    in_kill_range: best_dist <= 42.0 && clear_los,
+                    proximity: 0.0,
                     progress_idx: 0,
                     gold_timer: 0.0,
                 };
+                self.cam_focus = d_clone.pos;
             }
         }
     }
@@ -3847,9 +5572,10 @@ impl GameEngine {
         let is_fire = self.hinokami_timer > 0.0;
 
         if atk.is_dash {
+            let is_water_aura = self.flowing_dance_timer > 0.0;
             let (mut range, fov, mut dmg_mult, posture_dmg, elem) = if atk.is_heavy {
                 // Dash-Heavy (3.0x DMG, tighter hitbox, ZERO knockback, preserves dash velocity!)
-                (42.0, 106.0, 3.00, 4.6, if is_fire { 2 } else { 3 })
+                (42.0, 106.0, 3.00, 4.6, if is_fire { 2 } else if is_water_aura { 1 } else { 3 })
             } else {
                 // Dash-Light (1.5x DMG, tighter hitbox, ZERO knockback, preserves dash velocity!)
                 (36.0, 92.0, 1.50, 2.3, if is_fire { 2 } else { 1 })
@@ -3865,10 +5591,20 @@ impl GameEngine {
                 fov_deg: fov,
                 combo_step: 3,
                 element: elem,
-                timer: if atk.is_heavy { 0.20 } else { 0.15 },
-                duration: if atk.is_heavy { 0.20 } else { 0.15 },
+                style: 2, // Dash piercing thrust/cleave trail
+                scale: if atk.is_heavy { 1.25 } else { 1.05 },
+                timer: if atk.is_heavy { 0.24 } else { 0.18 },
+                duration: if atk.is_heavy { 0.24 } else { 0.18 },
             });
-            self.pending_sfx.push(if atk.is_heavy { "heavy_slash" } else { "slash3" }.to_string());
+            self.pending_sfx.push("dash_attack_slash".to_string());
+            if is_fire {
+                self.pending_sfx.push("flame_slash_2".to_string());
+                self.spawn_flame_embers(self.player_pos.add(dir.scale(14.0)), dir, 0.72, 10, 1.1);
+                self.trigger_flame_burst_light(self.player_pos.add(dir.scale(16.0)), 1.0);
+            } else if elem == 1 {
+                self.pending_sfx.push("water_slash_2".to_string());
+                self.spawn_water_burst(self.player_pos.add(dir.scale(14.0)), dir, 0.70, 9, 3, 1.05);
+            }
             let dmg = self.base_slash_damage() * dmg_mult;
             let hit = self.apply_cone_slash(
                 self.player_pos,
@@ -3885,6 +5621,9 @@ impl GameEngine {
                 true,
             );
             if hit > 0 {
+                if atk.is_heavy {
+                    self.pending_sfx.push("heavy_slash_impact".to_string());
+                }
                 self.screen_shake = self.screen_shake.max(if atk.is_heavy { 4.2 } else { 2.4 });
             }
             return;
@@ -3892,6 +5631,7 @@ impl GameEngine {
 
         if atk.is_heavy {
             // Heavy Attack (2.5x DMG, 3 variations, reduced/tighter hitbox, ZERO knockback!)
+            let is_water_aura = self.flowing_dance_timer > 0.0;
             let (mut range, fov, posture_dmg) = match atk.combo_step {
                 1 => (35.0, 92.0, 3.2),
                 2 => (38.0, 100.0, 3.6),
@@ -3902,17 +5642,51 @@ impl GameEngine {
                 range *= 1.28;
                 dmg_mult *= 1.55;
             }
+            let elem = if is_fire {
+                2
+            } else if is_water_aura {
+                1
+            } else {
+                3
+            };
             self.slashes.push(SlashVfx {
                 pos: self.player_pos,
                 dir,
                 radius: range,
                 fov_deg: fov,
                 combo_step: atk.combo_step,
-                element: if is_fire { 2 } else { 3 },
-                timer: 0.20,
-                duration: 0.20,
+                element: elem,
+                style: 1, // Heavy weighty deceleration crescent
+                scale: 1.18 + if atk.combo_step == 3 { 0.14 } else { 0.0 },
+                timer: 0.28,
+                duration: 0.28,
             });
             self.pending_sfx.push("heavy_slash".to_string());
+            if is_fire {
+                self.pending_sfx.push(format!("flame_slash_{}", atk.combo_step.clamp(1, 3)));
+                self.spawn_flame_embers(self.player_pos.add(dir.scale(range * 0.55)), dir, 1.05, 12, 1.2);
+                self.trigger_flame_burst_light(self.player_pos.add(dir.scale(range * 0.45)), 1.1);
+            } else if elem == 1 {
+                self.pending_sfx.push(format!("water_slash_{}", atk.combo_step.clamp(1, 3)));
+                self.spawn_water_burst(self.player_pos.add(dir.scale(range * 0.55)), dir, 1.05, 10, 4, 1.15);
+            } else {
+                // Crisp heavy steel/crimson arc sparks
+                for _ in 0..7 {
+                    let ang = dir.y.atan2(dir.x) + self.rng.range(-fov * 0.48, fov * 0.48) * PI / 180.0;
+                    let pdir = Vec2::new(ang.cos(), ang.sin());
+                    let dist = self.rng.range(range * 0.55, range * 1.02);
+                    self.particles.push(Particle {
+                        pos: self.player_pos.add(pdir.scale(dist)),
+                        vel: pdir.scale(self.rng.range(55.0, 130.0)),
+                        size: 2.2,
+                        color: [255, 224, 152, 245],
+                        emissive: true,
+                        life: 0.22,
+                        max_life: 0.22,
+                        kind: 1,
+                    });
+                }
+            }
             let dmg = self.base_slash_damage() * dmg_mult;
             let hit = self.apply_cone_slash(
                 self.player_pos,
@@ -3929,10 +5703,12 @@ impl GameEngine {
                 true,
             );
             if hit > 0 {
+                self.pending_sfx.push("heavy_slash_impact".to_string());
                 self.screen_shake = self.screen_shake.max(3.6);
             }
         } else {
             // Light Attack (1.0x DMG, 3 variations, reduced/tighter hitbox, ZERO knockback!)
+            let is_water_aura = self.flowing_dance_timer > 0.0;
             let (mut range, fov, posture_dmg) = match atk.combo_step {
                 1 => (30.0, 84.0, 1.5),
                 2 => (32.0, 90.0, 1.7),
@@ -3949,11 +5725,12 @@ impl GameEngine {
             }
             let element = if is_fire {
                 2
-            } else if atk.combo_step == 3 {
+            } else if atk.combo_step == 3 || is_water_aura {
                 1
             } else {
                 0
             };
+            let slash_dur = if atk.combo_step == 3 { 0.18 } else { 0.15 };
             self.slashes.push(SlashVfx {
                 pos: self.player_pos,
                 dir,
@@ -3961,14 +5738,59 @@ impl GameEngine {
                 fov_deg: fov,
                 combo_step: atk.combo_step,
                 element,
-                timer: 0.15,
-                duration: 0.15,
+                style: 0, // Snappy normal combo swing
+                scale: if atk.combo_step == 3 { 1.12 } else { 1.0 },
+                timer: slash_dur,
+                duration: slash_dur,
             });
-            self.pending_sfx.push(match atk.combo_step {
-                1 => "slash1".to_string(),
-                2 => "slash2".to_string(),
-                _ => "slash3".to_string(),
-            });
+            let step = atk.combo_step.clamp(1, 3);
+            if is_fire {
+                self.pending_sfx.push(format!("flame_slash_{step}"));
+                self.spawn_flame_embers(
+                    self.player_pos.add(dir.scale(range * 0.55)),
+                    dir,
+                    (fov * 0.5).to_radians(),
+                    if step == 3 { 10 } else { 6 },
+                    1.0,
+                );
+            } else if element == 1 {
+                self.pending_sfx.push(format!("water_slash_{step}"));
+                self.spawn_water_burst(
+                    self.player_pos.add(dir.scale(range * 0.55)),
+                    dir,
+                    (fov * 0.5).to_radians(),
+                    if step == 3 { 9 } else { 6 },
+                    if step == 3 { 3 } else { 1 },
+                    1.0,
+                );
+            } else {
+                self.pending_sfx.push(match step {
+                    1 => "slash1".to_string(),
+                    2 => "slash2".to_string(),
+                    _ => "slash3".to_string(),
+                });
+                for _ in 0..(if step == 3 { 7 } else { 4 }) {
+                    let ang = dir.y.atan2(dir.x)
+                        + self.rng.range(-fov * 0.5, fov * 0.5) * PI / 180.0;
+                    let pdir = Vec2::new(ang.cos(), ang.sin());
+                    let dist = self.rng.range(range * 0.45, range * 1.0);
+                    let col = if atk.rhythm_bonus {
+                        [110, 232, 255, 255]
+                    } else {
+                        [215, 240, 255, 235]
+                    };
+                    self.particles.push(Particle {
+                        pos: self.player_pos.add(pdir.scale(dist)),
+                        vel: pdir.scale(self.rng.range(45.0, 95.0)),
+                        size: 1.8,
+                        color: col,
+                        emissive: true,
+                        life: 0.20,
+                        max_life: 0.20,
+                        kind: 1,
+                    });
+                }
+            }
 
             if self.flowing_dance_timer > 0.0 {
                 self.projectiles.push(Projectile {
@@ -3979,29 +5801,6 @@ impl GameEngine {
                     element: if is_fire { 2 } else { 1 },
                     life: 0.55,
                     hit_ids: Vec::new(),
-                });
-            }
-
-            for _ in 0..(if atk.combo_step == 3 { 8 } else { 4 }) {
-                let ang = dir.y.atan2(dir.x)
-                    + self.rng.range(-fov * 0.5, fov * 0.5) * PI / 180.0;
-                let pdir = Vec2::new(ang.cos(), ang.sin());
-                let dist = self.rng.range(range * 0.45, range * 1.0);
-                let col = if is_fire {
-                    [255, 130, 45, 255]
-                } else if atk.combo_step == 3 || atk.rhythm_bonus {
-                    [80, 225, 255, 255]
-                } else {
-                    [195, 235, 255, 230]
-                };
-                self.particles.push(Particle {
-                    pos: self.player_pos.add(pdir.scale(dist)),
-                    vel: pdir.scale(self.rng.range(30.0, 80.0)),
-                    size: if atk.combo_step == 3 { 2.2 } else { 1.6 },
-                    color: col,
-                    emissive: true,
-                    life: 0.22,
-                    max_life: 0.22,
                 });
             }
 
@@ -4041,12 +5840,12 @@ impl GameEngine {
         if exec_pressed && self.stealth_thread.active && self.stealth_thread.in_kill_range {
             let tid = self.stealth_thread.demon_id;
             if let Some(idx) = self.demons.iter().position(|d| d.id == tid && !d.asleep) {
-                self.stealth_thread.active = false;
-                self.stealth_thread.proximity = 0.0;
-                self.stealth_thread.gold_timer = 0.0;
-                self.pending_attack = None;
-                self.start_execution_choreography(idx, None);
-                return;
+                if self.wall_blocks_segment(self.player_pos, self.demons[idx].pos).is_none() {
+                    self.cancel_stealth_thread();
+                    self.pending_attack = None;
+                    self.start_execution_choreography(idx, None, 0, 1.0);
+                    return;
+                }
             }
         }
 
@@ -4056,7 +5855,7 @@ impl GameEngine {
                 self.guard_held = false;
                 self.parry_window_timer = 0.0;
                 self.pending_attack = None;
-                self.trigger_execution(exec_idx, self.player_atk(), self.base_slash_damage(), false);
+                self.trigger_execution(exec_idx, self.player_atk(), self.base_slash_damage(), false, 0);
                 return;
             }
         }
@@ -4075,12 +5874,19 @@ impl GameEngine {
             self.parry_window_timer = 0.0;
             self.posture_regen_delay = 5.0;
             self.attack_timer = if is_heavy { 0.60 } else { 0.30 };
+            let startup = if is_heavy { 0.14 } else { 0.08 };
+            self.attack_anim_elapsed = 0.0;
+            self.attack_anim_duration = self.attack_timer;
+            self.attack_anim_hit_time = startup;
+            self.attack_anim_heavy = is_heavy;
+            self.attack_anim_dash = true;
+            self.attack_anim_variation = 2;
             self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
             self.pending_attack = Some(PendingPlayerAttack {
                 is_heavy,
                 is_dash: true,
                 combo_step: 3,
-                startup_timer: if is_heavy { 0.14 } else { 0.08 },
+                startup_timer: startup,
                 rhythm_bonus: false,
                 aim_dir: self.aim_dir,
             });
@@ -4094,8 +5900,15 @@ impl GameEngine {
             self.posture_regen_delay = 5.0;
             self.heavy_combo_step = (self.heavy_combo_step % 3) + 1;
             self.attack_timer = 0.60;
+            self.attack_anim_elapsed = 0.0;
+            self.attack_anim_duration = 0.60;
+            self.attack_anim_hit_time = 0.30;
+            self.attack_anim_heavy = true;
+            self.attack_anim_dash = false;
+            self.attack_anim_variation = self.heavy_combo_step.saturating_sub(1);
             self.combo_reset_timer = 1.15;
             self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
+            self.pending_sfx.push("heavy_slash_windup".to_string());
             self.pending_attack = Some(PendingPlayerAttack {
                 is_heavy: true,
                 is_dash: false,
@@ -4116,6 +5929,12 @@ impl GameEngine {
                 self.attack_just_pressed && self.rhythm_window_timer > 0.0 && self.combo_step > 0;
             self.combo_step = (self.combo_step % 3) + 1;
             self.attack_timer = 0.30;
+            self.attack_anim_elapsed = 0.0;
+            self.attack_anim_duration = 0.30;
+            self.attack_anim_hit_time = 0.15;
+            self.attack_anim_heavy = false;
+            self.attack_anim_dash = false;
+            self.attack_anim_variation = self.combo_step.saturating_sub(1);
             self.combo_reset_timer = 0.90;
             self.rhythm_window_timer = 0.56;
             self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
@@ -4151,24 +5970,23 @@ impl GameEngine {
         // NO expanding red ring and NO floating arcade callout words (Section 2.5)!
     }
 
-    fn compute_safe_dash_through(&self, origin: Vec2, target_pos: Vec2, dir: Vec2) -> Vec2 {
-        // Short raycast + slide_along_wall pre-check so Tanjiro NEVER clips into solid walls/rivers!
-        let mut pos = target_pos;
-        let step_dist = 4.0;
-        let total_through = 34.0;
-        let steps = (total_through / step_dist) as usize;
-        let mut vel = dir.normalize().scale(step_dist);
-        if vel.norm() < 1e-4 {
-            return origin;
+    fn trace_walkable_step(&self, from: Vec2, delta: Vec2) -> Vec2 {
+        let dist = delta.norm();
+        if dist < 1e-4 {
+            return from;
         }
+        let step_len = 3.0_f32;
+        let steps = (dist / step_len).ceil().max(1.0) as usize;
+        let mut pos = from;
+        let mut step_vec = delta.scale(1.0 / steps as f32);
         for _ in 0..steps {
-            let mut next = pos.add(vel);
+            let mut next = pos.add(step_vec);
             if self.hits_wall(next.x, pos.y) {
-                vel = vel.slide_along_wall(Vec2::new(1.0, 0.0));
+                step_vec = step_vec.slide_along_wall(Vec2::new(1.0, 0.0));
                 next.x = pos.x;
             }
             if self.hits_wall(next.x, next.y) {
-                vel = vel.slide_along_wall(Vec2::new(0.0, 1.0));
+                step_vec = step_vec.slide_along_wall(Vec2::new(0.0, 1.0));
                 next.y = pos.y;
             }
             if self.hits_wall(next.x, next.y) {
@@ -4176,30 +5994,44 @@ impl GameEngine {
             }
             pos = next;
         }
-        if self.hits_wall(pos.x, pos.y) {
-            origin
+        pos
+    }
+
+    fn compute_safe_dash_through(&self, origin: Vec2, target_pos: Vec2, dir: Vec2) -> (Vec2, Vec2) {
+        // Step-by-step raycast + slide_along_wall from origin -> target_pos -> far side
+        // so Tanjiro NEVER teleports through or clips behind solid walls/railings/rivers!
+        let safe_contact = self.trace_walkable_step(origin, target_pos.sub(origin));
+        let unit = if dir.norm() > 1e-4 {
+            dir.normalize()
         } else {
-            pos
-        }
+            return (safe_contact, safe_contact);
+        };
+        let safe_exit = self.trace_walkable_step(safe_contact, unit.scale(34.0));
+        (safe_contact, safe_exit)
     }
 
     fn start_execution_choreography(
         &mut self,
         idx: usize,
         win_damage: Option<f32>,
+        skill_element: u8,
+        skill_scale: f32,
     ) {
         if idx >= self.demons.len() {
             return;
         }
         let d_pos = self.demons[idx].pos;
         let d_id = self.demons[idx].id;
+        let pre_exec_hp = self.demons[idx].hp;
+        let pre_exec_max_hp = self.demons[idx].max_hp.max(1.0);
+        let target_kind = self.demons[idx].kind;
         let raw_dir = d_pos.sub(self.player_pos);
         let dash_dir = if raw_dir.norm() > 1e-4 {
             raw_dir.normalize()
         } else {
             self.aim_dir.normalize()
         };
-        let exit_pos = self.compute_safe_dash_through(self.player_pos, d_pos, dash_dir);
+        let (safe_contact, exit_pos) = self.compute_safe_dash_through(self.player_pos, d_pos, dash_dir);
 
         self.aim_dir = dash_dir;
         self.player_facing = Self::vec_to_facing(dash_dir, self.player_facing);
@@ -4215,11 +6047,16 @@ impl GameEngine {
             timer: 0.18, // Stage 1: ~0.18s smooth camera zoom + grading BEFORE strike launches!
             demon_id: d_id,
             start_pos: self.player_pos,
-            contact_pos: d_pos,
+            contact_pos: safe_contact,
             exit_pos,
             dash_dir,
             win_damage,
             sleb_sfx_played: false,
+            pre_exec_hp,
+            pre_exec_max_hp,
+            target_kind,
+            skill_element,
+            skill_scale: skill_scale.clamp(1.0, 2.0),
         };
     }
 
@@ -4243,14 +6080,12 @@ impl GameEngine {
                 }
             }
             EXEC_DASH => {
-                // Stage 2 (~0.09s): Auto-dash swiftly into target leaving palette afterimages
+                // Stage 2 (~0.09s): Auto-dash swiftly into target via wall-safe step trace!
                 let t = (1.0 - self.exec_state.timer / 0.09).clamp(0.0, 1.0);
-                let next_p = self.exec_state.start_pos.add(
+                let desired_p = self.exec_state.start_pos.add(
                     self.exec_state.contact_pos.sub(self.exec_state.start_pos).scale(t),
                 );
-                if !self.hits_wall(next_p.x, next_p.y) {
-                    self.player_pos = next_p;
-                }
+                self.player_pos = self.trace_walkable_step(self.player_pos, desired_p.sub(self.player_pos));
                 let col = self.tanjiro_palette_color();
                 self.afterimages.push(AfterImage {
                     pos: self.player_pos,
@@ -4273,35 +6108,47 @@ impl GameEngine {
                 // Stage 3: Ultra-slow motion (NOT a dead freeze — creeps forward slightly!),
                 // enemy slides slightly along Tanjiro's dash vector, BOTH vibrate!
                 let creep = dash_dir.scale(22.0 * real_dt);
-                let next_d = self.demons[idx].pos.add(creep);
-                if !self.hits_wall(next_d.x, next_d.y) {
-                    self.demons[idx].pos = next_d;
-                }
-                let next_p = self.player_pos.add(dash_dir.scale(14.0 * real_dt));
-                if !self.hits_wall(next_p.x, next_p.y) {
-                    self.player_pos = next_p;
-                }
+                let next_d = self.trace_walkable_step(self.demons[idx].pos, creep);
+                self.demons[idx].pos = next_d;
+                self.player_pos = self.trace_walkable_step(self.player_pos, dash_dir.scale(14.0 * real_dt));
 
                 if self.exec_state.timer <= 0.0 {
                     // Enter Stage 4: Snap-Through Cleave (`exec_srekk`)!
                     self.exec_state.stage = EXEC_SREKK;
                     self.exec_state.timer = 0.14;
                     self.exec_state.start_pos = self.player_pos;
+                    self.exec_state.exit_pos = self.trace_walkable_step(self.player_pos, dash_dir.scale(34.0));
                     self.pending_sfx.push("exec_srekk".to_string());
                     self.hit_flash = 0.18;
                     self.screen_shake = self.screen_shake.max(6.8);
 
                     let d_pos = self.demons[idx].pos;
+                    let sk_elem = self.exec_state.skill_element;
+                    let sk_scale = self.exec_state.skill_scale;
+                    let exec_elem = if sk_elem == 1 || sk_elem == 2 { sk_elem } else { 3 };
+                    let exec_rad = 62.0 * (0.75 + 0.25 * sk_scale);
                     self.slashes.push(SlashVfx {
                         pos: d_pos.sub(dash_dir.scale(14.0)),
                         dir: dash_dir,
-                        radius: 62.0,
-                        fov_deg: 155.0,
+                        radius: exec_rad,
+                        fov_deg: if sk_scale > 1.5 { 220.0 } else { 155.0 },
                         combo_step: 3,
-                        element: 3,
-                        timer: 0.24,
-                        duration: 0.24,
+                        element: exec_elem,
+                        style: if sk_scale > 1.5 { 4 } else { 5 },
+                        scale: sk_scale,
+                        timer: 0.28,
+                        duration: 0.28,
                     });
+                    if sk_elem == 1 {
+                        self.pending_sfx.push("water_ult_finish".to_string());
+                        self.spawn_water_burst(d_pos, dash_dir, PI, 20, 8, sk_scale);
+                    } else if sk_elem == 2 {
+                        self.pending_sfx.push("flame_ember_burst".to_string());
+                        self.spawn_flame_embers(d_pos, dash_dir, PI, 24, sk_scale);
+                        self.trigger_flame_burst_light(d_pos, sk_scale);
+                    } else {
+                        self.spawn_sparks(d_pos, dash_dir, false);
+                    }
 
                     // Wide, heavy directional blood splatter burst (persists 10 full minutes!)
                     for i in 0..14 {
@@ -4339,6 +6186,10 @@ impl GameEngine {
                             win_dmg
                         }
                     };
+                    let exec_killed = self.demons[idx].hp <= 0.0;
+                    let pre_hp = self.exec_state.pre_exec_hp;
+                    let pre_max_hp = self.exec_state.pre_exec_max_hp;
+                    let exec_kind = self.exec_state.target_kind;
                     self.demons[idx].last_hit_dir = dash_dir;
                     self.demons[idx].hurt_flash = 0.25;
                     self.push_text(
@@ -4347,18 +6198,19 @@ impl GameEngine {
                         "#ff4b69",
                         true,
                     );
+                    if exec_killed {
+                        self.grant_execution_will_power_and_catch(d_pos, exec_kind, pre_hp, pre_max_hp);
+                    }
                     self.cleanup_dead_demons();
                 }
             }
             EXEC_SREKK => {
-                // Stage 4: Snap out the far side at high speed!
+                // Stage 4: Snap out the far side at high speed via wall-safe step trace!
                 let t = (1.0 - self.exec_state.timer / 0.14).clamp(0.0, 1.0);
-                let next_p = self.exec_state.start_pos.add(
+                let desired_p = self.exec_state.start_pos.add(
                     self.exec_state.exit_pos.sub(self.exec_state.start_pos).scale(t),
                 );
-                if !self.hits_wall(next_p.x, next_p.y) {
-                    self.player_pos = next_p;
-                }
+                self.player_pos = self.trace_walkable_step(self.player_pos, desired_p.sub(self.player_pos));
                 let col = self.tanjiro_palette_color();
                 self.afterimages.push(AfterImage {
                     pos: self.player_pos,
@@ -4377,12 +6229,62 @@ impl GameEngine {
         }
     }
 
+    /// [SPRINT 3 - BAB 5 - WILL POWER & HYBRID CAPTURE]:
+    /// Execution kills grant randomized Will Power (5-20 base demons, 20-100 Boss Teoni, capped at 1000)
+    /// with clean small white floating text. If a base demon had 0 < HP <= 50% max_HP right before
+    /// the killing Execution, automatically records its catch_id (1=Normal, 2=Swift, 3=Brute) into player_catches!
+    fn grant_execution_will_power_and_catch(
+        &mut self,
+        pos: Vec2,
+        kind: u8,
+        pre_exec_hp: f32,
+        pre_exec_max_hp: f32,
+    ) {
+        let gain: u32 = if kind == DEMON_TEONI {
+            20 + (self.rng.next_u64() % 81) as u32 // 20..=100
+        } else {
+            5 + (self.rng.next_u64() % 16) as u32 // 5..=20
+        };
+        self.will_power = (self.will_power + gain).min(1000);
+        self.will_power_dirty = true;
+        self.push_text(
+            pos.add(Vec2::new(0.0, -6.0)),
+            &format!("+{gain} Will Power"),
+            "#f5f5f5",
+            false,
+        );
+
+        // Phase 1.1: Execution Kill Heal Reward — heal Tanjiro for 10% of Max HP!
+        let max_hp = self.max_hp();
+        let exec_heal = (max_hp * 0.10).round().max(1.0);
+        if self.hp < max_hp - 0.1 {
+            self.hp = (self.hp + exec_heal).min(max_hp);
+            self.push_text(
+                self.player_pos.add(Vec2::new(0.0, -22.0)),
+                &format!("+{} HP", exec_heal as i32),
+                "#5ce09e",
+                false,
+            );
+        }
+
+        // Hybrid player_catches compliance (0 < HP <= 50% max_HP strictly before killing Execution!)
+        if kind <= DEMON_BRUTE && pre_exec_max_hp > 0.0 && pre_exec_hp > 0.0 && pre_exec_hp <= pre_exec_max_hp * 0.5 {
+            let catch_id = kind + 1; // 1=Normal, 2=Swift, 3=Brute
+            if !self.catches.contains(&catch_id) {
+                self.catches.push(catch_id);
+                self.catches.sort();
+                self.catches_dirty = true;
+            }
+        }
+    }
+
     fn trigger_execution(
         &mut self,
         idx: usize,
         atk_effective: f32,
         skill_doubled_dmg: f32,
         from_skill: bool,
+        skill_element: u8,
     ) {
         if idx >= self.demons.len() {
             return;
@@ -4391,10 +6293,11 @@ impl GameEngine {
         let d_pos = self.demons[idx].pos;
         let d_id = self.demons[idx].id;
         self.camp_timer = 0.0;
+        let exec_scale = if from_skill { 2.0 } else { 1.0 };
 
         if atk_effective >= d_def {
             // Outcome 1: Clean Decapitation -> Multi-stage `sleb` -> `srekk` choreography!
-            self.start_execution_choreography(idx, None);
+            self.start_execution_choreography(idx, None, skill_element, exec_scale);
         } else {
             // Outcome 2: Neck-Cutting Struggle (Section 2.5 Fix: slow steady pull 0.14-0.22/s, reduced gain per click!)
             let to_demon = d_pos.sub(self.player_pos);
@@ -4431,6 +6334,7 @@ impl GameEngine {
                 win_damage,
                 loss_damage,
                 from_skill,
+                skill_element,
             };
             self.iframe_timer = 1.0;
             self.pending_sfx.push("parry_clang".to_string());
@@ -4455,6 +6359,7 @@ impl GameEngine {
                 emissive: true,
                 life: 0.22,
                 max_life: 0.22,
+                kind: 1,
             });
         }
     }
@@ -4474,8 +6379,10 @@ impl GameEngine {
         if self.struggle.progress >= 1.0 {
             // WIN: Launch `sleb` -> `srekk` snap-through cleave dealing 10x DMG (or 2x Skill DMG)!
             let win_dmg = self.struggle.win_damage;
+            let sk_elem = self.struggle.skill_element;
+            let sk_scale = if self.struggle.from_skill { 2.0 } else { 1.0 };
             self.struggle.active = false;
-            self.start_execution_choreography(idx, Some(win_dmg));
+            self.start_execution_choreography(idx, Some(win_dmg), sk_elem, sk_scale);
         } else if self.struggle.progress <= 0.0 {
             // LOSS (Section 2.5): 5x DMG + enemy Posture 5.0/10.0 + Tanjiro knockback & Posture 5.0/10.0!
             let loss_dmg = self.struggle.loss_damage;
@@ -4510,33 +6417,8 @@ impl GameEngine {
     }
 
     // =========================================================================
-    // ENEMY REACTIVE DEFENSE AI (`AGI` Curve, Skill Mutual Recoil & Immediate Counter!)
+    // ENEMY REACTIVE DEFENSE AI (`AGI` Curve & Skill Mutual Recoil; Instant Counter Removed in Phase 1.1)
     // =========================================================================
-    fn trigger_enemy_immediate_counter(&mut self, idx: usize) {
-        if idx >= self.demons.len() || self.demons[idx].sun_burning {
-            return;
-        }
-        let to_p = self.player_pos.sub(self.demons[idx].pos).normalize();
-        let dir = if to_p.norm() > 1e-4 { to_p } else { self.demons[idx].dir };
-        // Randomly either a fast single counter strike (1) or a rapid 2-3 hit counter chain!
-        let multi = self.rng.next_f32() < 0.45;
-        let hits = if multi {
-            2 + (self.rng.next_u64() % 2) as u8
-        } else {
-            1
-        };
-        let d = &mut self.demons[idx];
-        d.dir = dir;
-        d.lunge_dir = dir;
-        d.counter_pending = false;
-        d.combo_hits_left = hits;
-        d.ai_state = AI_WINDUP;
-        d.attack_is_heavy = false;
-        d.state_timer = 0.20; // Fast pinpoint red-glint normal strike (0.20s)!
-        d.windup_total = 0.20;
-        d.attack_hit_applied = false;
-        d.attack_posture_mult = 1.0;
-    }
 
     #[allow(clippy::too_many_arguments)]
     fn apply_cone_slash(
@@ -4555,16 +6437,24 @@ impl GameEngine {
         allow_reaction: bool,
     ) -> usize {
         let mut hit_indices = Vec::new();
+        let mut wall_hits = Vec::new();
         for (idx, d) in self.demons.iter().enumerate() {
             if !d.asleep && trainer_can_see(origin, dir, d.pos, range + d.radius, fov_deg) {
-                hit_indices.push(idx);
+                if let Some(hit_pt) = self.wall_blocks_segment(origin, d.pos) {
+                    wall_hits.push(hit_pt);
+                } else {
+                    hit_indices.push(idx);
+                }
             }
+        }
+        for wp in wall_hits {
+            self.spawn_wall_impact_sparks(wp, dir);
         }
         if hit_indices.is_empty() {
             return 0;
         }
 
-        self.camp_timer = 0.0; // Combat interaction resets 30s silent ambush timer!
+        self.camp_timer = 0.0; // Combat interaction resets 40s silent ambush timer!
         let player_agi = self.player_agi();
         let player_def = self.player_def();
         let mut any_hit = false;
@@ -4580,7 +6470,8 @@ impl GameEngine {
 
             // 2. Skill Execution on Posture Broken enemy -> 2x skill effect & execution evaluation!
             if is_skill && self.demons[idx].ai_state == AI_STUNNED && self.demons[idx].stun_timer > 0.0 {
-                self.trigger_execution(idx, atk_effective, base_dmg * 2.0, true);
+                let sk_elem = if apply_burn || self.hinokami_timer > 0.0 { 2 } else { 1 };
+                self.trigger_execution(idx, atk_effective, base_dmg * 2.0, true, sk_elem);
                 return 1;
             }
 
@@ -4614,7 +6505,7 @@ impl GameEngine {
                 };
 
                 if self.rng.next_f32() < p_react {
-                    self.demons[idx].spotted_player = true;
+                    self.break_stealth_and_alert(idx);
                     // Decision Tree: 50% Invulnerable Dash vs 50% Guard/Parry!
                     if self.rng.next_f32() < 0.50 {
                         let away = self.demons[idx].pos.sub(origin).normalize();
@@ -4627,7 +6518,8 @@ impl GameEngine {
                         d.dash_timer = if d.kind == DEMON_SWIFT { 0.24 } else { 0.18 };
                         d.iframe_timer = d.dash_timer + 0.04;
                         d.state_timer = d.dash_timer;
-                        d.counter_pending = true; // Immediate Counter-Attack right after dash (Section 2.3)!
+                        // Phase 1.1: Enemy instant counter-attack removed — demon returns cleanly to AI_CHASE after dash!
+                        d.counter_pending = false;
                         self.pending_sfx.push("dodge".to_string());
                         continue;
                     } else {
@@ -4672,8 +6564,7 @@ impl GameEngine {
                             if self.posture <= 0.0 {
                                 self.trigger_player_posture_break();
                             }
-                            // Section 2.3: Immediate Counter-Attack after enemy Parry!
-                            self.trigger_enemy_immediate_counter(idx);
+                            // Phase 1.1: Enemy instant counter-attack after parry completely removed!
                             continue;
                         }
                     }
@@ -4710,13 +6601,13 @@ impl GameEngine {
             if knockback > 0.0 {
                 d.vel = d.vel.add(kb_dir.scale(knockback * kb_resist));
             }
-            d.spotted_player = true;
             if apply_burn {
                 d.burn_timer = 3.2;
             }
 
             let d_pos = d.pos;
             let broken_now = d.hp > 0.0 && d.posture <= 0.0 && d.ai_state != AI_STUNNED;
+            self.break_stealth_and_alert(idx);
 
             // Keep floating DAMAGE NUMBERS ONLY (Section 2.5)!
             let num_col = if is_crit {
@@ -4733,19 +6624,37 @@ impl GameEngine {
                 is_crit,
             );
 
-            for _ in 0..6 {
+            // Crisp directional pixel-art sparks + elemental hit droplets/embers on impact!
+            for i in 0..7 {
                 let v = kb_dir
-                    .scale(self.rng.range(40.0, 120.0))
-                    .add(Vec2::new(self.rng.range(-50.0, 50.0), self.rng.range(-50.0, 50.0)));
-                let col = if apply_burn { [255, 110, 40, 255] } else { [200, 34, 48, 255] };
+                    .scale(self.rng.range(60.0, 145.0))
+                    .add(Vec2::new(self.rng.range(-48.0, 48.0), self.rng.range(-48.0, 48.0)));
+                let (col, kind, emissive) = if apply_burn {
+                    (
+                        if i % 2 == 0 { [255, 224, 118, 255] } else { [255, 108, 34, 255] },
+                        if i < 3 { 1 } else { 3 },
+                        true,
+                    )
+                } else if is_skill || rhythm_bonus {
+                    (
+                        if i < 3 { [255, 246, 200, 255] } else { [82, 226, 255, 255] },
+                        if i < 3 { 1 } else { 2 },
+                        true,
+                    )
+                } else if i < 3 {
+                    ([255, 238, 178, 255], 1, true)
+                } else {
+                    ([205, 36, 52, 255], 0, false)
+                };
                 self.particles.push(Particle {
                     pos: d_pos,
                     vel: v,
-                    size: 2.0,
+                    size: if kind == 1 { 2.0 } else { 2.2 },
                     color: col,
-                    emissive: apply_burn,
-                    life: 0.28,
-                    max_life: 0.28,
+                    emissive,
+                    life: if kind == 3 { 0.36 } else { 0.24 },
+                    max_life: if kind == 3 { 0.36 } else { 0.24 },
+                    kind,
                 });
             }
 
@@ -4757,6 +6666,7 @@ impl GameEngine {
         if any_hit {
             // NO ULT gain on hits — ULT fills EXCLUSIVELY from killing enemies (Section 2.2)!
             self.pending_sfx.push("hit".to_string());
+            self.pending_sfx.push("pixel_spark_hit".to_string());
         }
 
         self.cleanup_dead_demons();
@@ -4797,6 +6707,7 @@ impl GameEngine {
                 emissive: true,
                 life: if is_parry { 0.28 } else { 0.18 },
                 max_life: if is_parry { 0.28 } else { 0.18 },
+                kind: 1,
             });
         }
         if is_parry {
@@ -4816,6 +6727,8 @@ impl GameEngine {
         self.guard_held = false;
         self.parry_window_timer = 0.0;
         self.pending_attack = None;
+        self.attack_anim_elapsed = 0.0;
+        self.attack_anim_duration = 0.0;
         self.screen_shake = self.screen_shake.max(5.5);
         self.pending_sfx.push("posture_break".to_string());
         // NO floating arcade callout words (Section 2.5)!
@@ -4840,10 +6753,10 @@ impl GameEngine {
             return;
         }
 
-        self.camp_timer = 0.0; // Enemy interaction resets 30s silent ambush timer!
+        self.camp_timer = 0.0; // Enemy interaction resets 40s silent ambush timer!
         let player_def = self.player_def();
 
-        // Section 2.2: Directional Block & Parry (Front & Sides ONLY — ~200 deg hemisphere via Vec2::dot!)
+        // Full 360-degree Parry & Guard (including attacks from behind!)
         let incoming_dir = if let Some(idx) = source_idx {
             if idx < self.demons.len() {
                 self.demons[idx].pos.sub(self.player_pos).normalize()
@@ -4854,20 +6767,22 @@ impl GameEngine {
             hit_knockback.scale(-1.0).normalize()
         };
         let guard_facing = self.aim_dir.normalize();
-        // 200 deg total arc => +/-100 deg half-angle => cos(100 deg) ≈ -0.1736
-        let min_front_side_dot = (100.0_f32 * PI / 180.0).cos();
-        let can_defend_direction = incoming_dir.norm() < 1e-4
-            || guard_facing.dot(incoming_dir) >= min_front_side_dot;
+        let spark_dir = if incoming_dir.norm() > 1e-4 {
+            incoming_dir
+        } else {
+            guard_facing
+        };
 
-        // 1. PERFECT PARRY (Pressed F within <= 0.30s before impact AND attack is in front/sides!)
-        if can_defend_direction && self.parry_window_timer > 0.0 && self.player_stun_timer <= 0.0 {
+        // 1. PERFECT PARRY (Pressed Parry within <= 0.30s before impact — works from ANY 360° angle!)
+        if self.parry_window_timer > 0.0 && self.player_stun_timer <= 0.0 {
             self.parry_window_timer = 0.0;
+            self.parry_flash_timer = 0.26; // Phase 2.1: Crisp Parry Flash stance animation cue on Tanjiro!
             self.posture = (self.posture + 1.0).min(10.0); // Immediate +1.0 Posture recovery
             self.hit_stop_timer = 0.05; // 50ms micro hit-stop
             self.screen_shake = self.screen_shake.max(3.8);
             self.pending_sfx.push("parry_clang".to_string());
-            let spark_pos = self.player_pos.add(guard_facing.scale(10.0));
-            self.spawn_sparks(spark_pos, incoming_dir, true);
+            let spark_pos = self.player_pos.add(spark_dir.scale(10.0));
+            self.spawn_sparks(spark_pos, spark_dir, true);
             // NO ULT gain on parry (Section 2.2), NO arcade callout words (Section 2.5)!
 
             // Inflict inverse-ratio heavy posture damage on attacking enemy!
@@ -4886,9 +6801,8 @@ impl GameEngine {
             return;
         }
 
-        // 2. BLOCK (Holding F / Guard AND attack is in front/sides!)
-        if can_defend_direction
-            && self.guard_held
+        // 2. BLOCK (Holding Parry/Guard — works from ANY 360° angle!)
+        if self.guard_held
             && self.player_stun_timer <= 0.0
             && self.attack_timer <= 0.0
             && self.pending_attack.is_none()
@@ -4900,7 +6814,7 @@ impl GameEngine {
             self.player_vel = self.player_vel.add(hit_knockback.scale(85.0));
             self.iframe_timer = 0.18;
             self.pending_sfx.push("block_thud".to_string());
-            self.spawn_sparks(self.player_pos.add(guard_facing.scale(8.0)), incoming_dir, false);
+            self.spawn_sparks(self.player_pos.add(spark_dir.scale(8.0)), spark_dir, false);
             if self.posture <= 0.0 {
                 self.trigger_player_posture_break();
             }
@@ -4908,6 +6822,11 @@ impl GameEngine {
         }
 
         // 3. UNGUARDED DIRECT HIT (Attacks from behind also land here! NO full-screen red flash!)
+        // Taking damage immediately cancels Focused Sense and restores normal camera & time!
+        if self.focused_sense_active {
+            self.focused_sense_active = false;
+            self.focused_sense_interrupted = true;
+        }
         let reduction = (self.stats.willpower as f32 * 0.04).min(0.40);
         let taken = (raw_damage * (1.0 - reduction)).max(1.0);
         self.hp = (self.hp - taken).max(0.0);
@@ -4916,6 +6835,8 @@ impl GameEngine {
         self.iframe_timer = 0.52;
         self.hurt_flash = 0.25;
         self.pending_attack = None;
+        self.attack_anim_elapsed = 0.0;
+        self.attack_anim_duration = 0.0;
         self.player_vel = self.player_vel.add(hit_knockback.scale(145.0));
         self.screen_shake = self.screen_shake.max(4.0);
         self.pending_sfx.push("player_hit".to_string());
@@ -4963,12 +6884,25 @@ impl GameEngine {
         let atk_skill = self.skill_effective_atk(skill_id);
         let is_fire = self.hinokami_timer > 0.0;
 
+        // Casting an active combat skill while on the Red Thread immediately breaks stealth
+        // and alerts the tracked demon if within earshot/attack reach!
+        if self.stealth_thread.active {
+            let tid = self.stealth_thread.demon_id;
+            self.cancel_stealth_thread();
+            if let Some(s_idx) = self.demons.iter().position(|d| d.id == tid && !d.asleep) {
+                if self.demons[s_idx].pos.sub(self.player_pos).norm() <= 160.0 {
+                    self.break_stealth_and_alert(s_idx);
+                }
+            }
+        }
+
         // Check if an executable Posture-Broken enemy is in skill reach -> 2x Skill Execution!
         if let Some(exec_idx) = self.find_executable_demon() {
             let sun_bonus = if is_fire && !is_ultimate_skill(skill_id) { 1.40 } else { 1.0 };
             let doubled = base * skill_atk_multiplier(skill_id) * sun_bonus * 2.0;
-            self.pending_sfx.push(if is_fire { "hinokami_roar" } else { "water_skill" }.to_string());
-            self.trigger_execution(exec_idx, atk_skill, doubled, true);
+            let sk_elem = if is_fire || skill_id == 8 { 2 } else { 1 };
+            self.pending_sfx.push(if sk_elem == 2 { "flame_skill_cast" } else { "water_skill_cast" }.to_string());
+            self.trigger_execution(exec_idx, atk_skill, doubled, true, sk_elem);
             return;
         }
 
@@ -4983,8 +6917,10 @@ impl GameEngine {
                         fov_deg: 360.0,
                         combo_step: 3,
                         element: 2,
-                        timer: 0.28,
-                        duration: 0.28,
+                        style: 3,
+                        scale: 1.35,
+                        timer: 0.30,
+                        duration: 0.30,
                     });
                     self.rings.push(RingVfx {
                         pos: self.player_pos,
@@ -4994,21 +6930,11 @@ impl GameEngine {
                         life: 0.36,
                         max_life: 0.36,
                     });
-                    for _ in 0..22 {
-                        let a = self.rng.range(0.0, PI * 2.0);
-                        let spd = self.rng.range(55.0, 155.0);
-                        self.particles.push(Particle {
-                            pos: self.player_pos,
-                            vel: Vec2::new(a.cos() * spd, a.sin() * spd),
-                            size: 2.6,
-                            color: [255, 148, 42, 255],
-                            emissive: true,
-                            life: 0.38,
-                            max_life: 0.38,
-                        });
-                    }
+                    self.spawn_flame_embers(self.player_pos, self.aim_dir, PI, 24, 1.45);
+                    self.trigger_flame_burst_light(self.player_pos, 1.4);
                     self.screen_shake = self.screen_shake.max(6.2);
-                    self.pending_sfx.push("hinokami_roar".to_string());
+                    self.pending_sfx.push("flame_skill_cast".to_string());
+                    self.pending_sfx.push("flame_ember_burst".to_string());
                     self.apply_cone_slash(
                         self.player_pos,
                         self.aim_dir,
@@ -5031,11 +6957,15 @@ impl GameEngine {
                         fov_deg: 138.0,
                         combo_step: 3,
                         element: 1,
-                        timer: 0.24,
-                        duration: 0.24,
+                        style: 3,
+                        scale: 1.25,
+                        timer: 0.26,
+                        duration: 0.26,
                     });
+                    self.spawn_water_burst(self.player_pos.add(self.aim_dir.scale(28.0)), self.aim_dir, 1.15, 16, 6, 1.25);
                     self.screen_shake = self.screen_shake.max(4.5);
-                    self.pending_sfx.push("water_skill".to_string());
+                    self.pending_sfx.push("water_skill_cast".to_string());
+                    self.pending_sfx.push("water_slash_3".to_string());
                     self.apply_cone_slash(
                         self.player_pos,
                         self.aim_dir,
@@ -5068,8 +6998,10 @@ impl GameEngine {
                         fov_deg: 175.0,
                         combo_step: 2,
                         element: 2,
-                        timer: 0.26,
-                        duration: 0.26,
+                        style: 3,
+                        scale: 1.30,
+                        timer: 0.28,
+                        duration: 0.28,
                     });
                     self.slashes.push(SlashVfx {
                         pos: self.player_pos.add(self.water_wheel_dir.scale(16.0)),
@@ -5078,20 +7010,37 @@ impl GameEngine {
                         fov_deg: 155.0,
                         combo_step: 3,
                         element: 2,
-                        timer: 0.24,
-                        duration: 0.24,
+                        style: 3,
+                        scale: 1.20,
+                        timer: 0.26,
+                        duration: 0.26,
                     });
+                    self.spawn_flame_embers(self.player_pos, self.water_wheel_dir, 1.35, 16, 1.3);
+                    self.trigger_flame_burst_light(self.player_pos, 1.25);
                     self.screen_shake = self.screen_shake.max(5.5);
-                    self.pending_sfx.push("hinokami_roar".to_string());
+                    self.pending_sfx.push("flame_skill_cast".to_string());
                 } else {
-                    self.pending_sfx.push("water_skill".to_string());
+                    self.slashes.push(SlashVfx {
+                        pos: self.player_pos,
+                        dir: self.water_wheel_dir,
+                        radius: 56.0,
+                        fov_deg: 360.0,
+                        combo_step: 2,
+                        element: 1,
+                        style: 3,
+                        scale: 1.15,
+                        timer: 0.28,
+                        duration: 0.28,
+                    });
+                    self.spawn_water_burst(self.player_pos, self.water_wheel_dir, PI, 14, 5, 1.15);
+                    self.pending_sfx.push("water_skill_cast".to_string());
                 }
             }
             3 => {
                 if is_fire {
                     // Hinokami Kagura: Burning Bones, Summer Sun — flame vortex steps + scorching burst!
                     self.flowing_dance_timer = 6.8;
-                    self.pending_sfx.push("hinokami_roar".to_string());
+                    self.pending_sfx.push("flame_skill_cast".to_string());
                     self.screen_shake = self.screen_shake.max(5.2);
                     self.rings.push(RingVfx {
                         pos: self.player_pos,
@@ -5108,9 +7057,13 @@ impl GameEngine {
                         fov_deg: 360.0,
                         combo_step: 2,
                         element: 2,
-                        timer: 0.24,
-                        duration: 0.24,
+                        style: 3,
+                        scale: 1.30,
+                        timer: 0.26,
+                        duration: 0.26,
                     });
+                    self.spawn_flame_embers(self.player_pos, self.aim_dir, PI, 18, 1.3);
+                    self.trigger_flame_burst_light(self.player_pos, 1.3);
                     self.apply_cone_slash(
                         self.player_pos,
                         self.aim_dir,
@@ -5127,7 +7080,8 @@ impl GameEngine {
                     );
                 } else {
                     self.flowing_dance_timer = 6.2;
-                    self.pending_sfx.push("water_skill".to_string());
+                    self.pending_sfx.push("water_skill_cast".to_string());
+                    self.spawn_water_burst(self.player_pos, self.aim_dir, PI, 14, 6, 1.15);
                     self.rings.push(RingVfx {
                         pos: self.player_pos,
                         radius: 8.0,
@@ -5144,16 +7098,17 @@ impl GameEngine {
                 self.pending_tides.push(PendingTide { timer: 0.12, wave_index: 1 });
                 self.pending_tides.push(PendingTide { timer: 0.24, wave_index: 2 });
                 if is_fire {
-                    self.pending_sfx.push("hinokami_roar".to_string());
+                    self.pending_sfx.push("flame_skill_cast".to_string());
                 } else {
-                    self.pending_sfx.push("water_skill".to_string());
+                    self.pending_sfx.push("water_skill_cast".to_string());
                 }
             }
             5 => {
                 self.whirlpool_timer = 0.52;
                 self.whirlpool_burst_done = false;
                 if is_fire {
-                    self.pending_sfx.push("hinokami_roar".to_string());
+                    self.pending_sfx.push("flame_skill_cast".to_string());
+                    self.trigger_flame_burst_light(self.player_pos, 1.3);
                     self.rings.push(RingVfx {
                         pos: self.player_pos,
                         radius: 92.0,
@@ -5163,7 +7118,7 @@ impl GameEngine {
                         max_life: 0.36,
                     });
                 } else {
-                    self.pending_sfx.push("water_skill".to_string());
+                    self.pending_sfx.push("water_skill_cast".to_string());
                     self.rings.push(RingVfx {
                         pos: self.player_pos,
                         radius: 82.0,
@@ -5175,12 +7130,18 @@ impl GameEngine {
                 }
             }
             6 => {
-                let impact = self.player_pos.add(self.aim_dir.scale(if is_fire { 52.0 } else { 48.0 }));
+                let raw_impact = self.player_pos.add(self.aim_dir.scale(if is_fire { 52.0 } else { 48.0 }));
+                let impact = if let Some(wp) = self.wall_blocks_segment(self.player_pos, raw_impact) {
+                    self.spawn_wall_impact_sparks(wp, self.aim_dir);
+                    wp.sub(self.aim_dir.scale(4.0))
+                } else {
+                    raw_impact
+                };
                 let radius = if is_fire { 78.0 } else { 64.0 };
                 let slam_dmg = base * if is_fire { 4.2 } else { 3.1 };
                 let posture_shatter = if is_fire { 5.8 } else { 4.2 };
                 self.screen_shake = self.screen_shake.max(if is_fire { 8.4 } else { 6.8 });
-                self.pending_sfx.push(if is_fire { "hinokami_roar" } else { "water_skill" }.to_string());
+                self.pending_sfx.push(if is_fire { "flame_ember_burst" } else { "water_skill_cast" }.to_string());
                 self.rings.push(RingVfx {
                     pos: impact,
                     radius: 8.0,
@@ -5191,6 +7152,7 @@ impl GameEngine {
                 });
                 if is_fire {
                     self.hit_flash = self.hit_flash.max(0.14);
+                    self.trigger_flame_burst_light(impact, 1.55);
                     self.slashes.push(SlashVfx {
                         pos: impact,
                         dir: self.aim_dir,
@@ -5198,18 +7160,41 @@ impl GameEngine {
                         fov_deg: 360.0,
                         combo_step: 3,
                         element: 2,
+                        style: 3,
+                        scale: 1.55,
+                        timer: 0.30,
+                        duration: 0.30,
+                    });
+                } else {
+                    self.slashes.push(SlashVfx {
+                        pos: impact,
+                        dir: self.aim_dir,
+                        radius,
+                        fov_deg: 360.0,
+                        combo_step: 3,
+                        element: 1,
+                        style: 3,
+                        scale: 1.35,
                         timer: 0.28,
                         duration: 0.28,
                     });
                 }
                 let mut broken_list = Vec::new();
                 let mut hit_positions = Vec::new();
+                let mut hit_indices = Vec::new();
+                let mut wall_hits = Vec::new();
                 for (i, d) in self.demons.iter_mut().enumerate() {
                     if d.asleep || d.iframe_timer > 0.0 {
                         continue;
                     }
                     let diff = d.pos.sub(impact);
                     if diff.norm() <= radius + d.radius {
+                        if let Some(wp) = wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos)
+                            .or_else(|| wall_blocks_segment_raw(&self.tiles, &self.bridges, impact, d.pos))
+                        {
+                            wall_hits.push(wp);
+                            continue;
+                        }
                         d.hp -= slam_dmg;
                         d.posture = (d.posture - posture_shatter).max(0.0);
                         d.posture_regen_delay = 3.0;
@@ -5223,9 +7208,19 @@ impl GameEngine {
                         d.last_hit_dir = push_dir;
                         d.vel = d.vel.add(push_dir.scale(if is_fire { 195.0 } else { 140.0 }));
                         hit_positions.push(d.pos);
+                        hit_indices.push(i);
                         if d.hp > 0.0 && d.posture <= 0.0 && d.ai_state != AI_STUNNED {
                             broken_list.push(i);
                         }
+                    }
+                }
+                for wp in wall_hits {
+                    self.spawn_wall_impact_sparks(wp, self.aim_dir);
+                }
+                if !hit_indices.is_empty() {
+                    self.camp_timer = 0.0;
+                    for idx in hit_indices {
+                        self.break_stealth_and_alert(idx);
                     }
                 }
                 for p in hit_positions {
@@ -5239,19 +7234,10 @@ impl GameEngine {
                 for idx in broken_list {
                     self.break_enemy_posture(idx);
                 }
-                let p_count = if is_fire { 32 } else { 24 };
-                for _ in 0..p_count {
-                    let ang = self.rng.range(0.0, PI * 2.0);
-                    let spd = self.rng.range(45.0, if is_fire { 175.0 } else { 145.0 });
-                    self.particles.push(Particle {
-                        pos: impact,
-                        vel: Vec2::new(ang.cos() * spd, ang.sin() * spd),
-                        size: if is_fire { 3.1 } else { 2.8 },
-                        color: if is_fire { [255, 145, 38, 255] } else { [90, 220, 255, 255] },
-                        emissive: true,
-                        life: 0.44,
-                        max_life: 0.44,
-                    });
+                if is_fire {
+                    self.spawn_flame_embers(impact, self.aim_dir, PI, 28, 1.5);
+                } else {
+                    self.spawn_water_burst(impact, self.aim_dir, PI, 20, 8, 1.4);
                 }
                 self.cleanup_dead_demons();
             }
@@ -5264,14 +7250,22 @@ impl GameEngine {
                 self.constant_flux_hits = 0;
                 self.constant_flux_angle = self.aim_dir.y.atan2(self.aim_dir.x);
                 self.iframe_timer = self.iframe_timer.max(0.35);
-                // Lock onto current lock-on target if alive, else nearest living demon within 340px
-                let preferred = self
-                    .lock_on_id
-                    .filter(|&id| self.demons.iter().any(|d| d.id == id && d.hp > 0.0));
+                // Lock onto current lock-on target if alive & in clear LOS, else nearest living demon within 340px
+                let preferred = self.lock_on_id.filter(|&id| {
+                    self.demons.iter().any(|d| {
+                        d.id == id
+                            && d.hp > 0.0
+                            && wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos).is_none()
+                    })
+                });
                 self.constant_flux_target_id = preferred.or_else(|| {
                     self.demons
                         .iter()
-                        .filter(|d| d.hp > 0.0 && d.pos.sub(self.player_pos).norm() <= 340.0)
+                        .filter(|d| {
+                            d.hp > 0.0
+                                && d.pos.sub(self.player_pos).norm() <= 340.0
+                                && wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos).is_none()
+                        })
                         .min_by(|a, b| {
                             let da = a.pos.sub(self.player_pos).norm();
                             let db = b.pos.sub(self.player_pos).norm();
@@ -5281,7 +7275,20 @@ impl GameEngine {
                 });
                 self.hit_flash = 0.14;
                 self.screen_shake = self.screen_shake.max(6.0);
-                self.pending_sfx.push("water_skill".to_string());
+                self.pending_sfx.push("water_skill_cast".to_string());
+                self.spawn_water_burst(self.player_pos, self.aim_dir, PI, 20, 8, 1.45);
+                self.slashes.push(SlashVfx {
+                    pos: self.player_pos,
+                    dir: self.aim_dir,
+                    radius: 64.0,
+                    fov_deg: 360.0,
+                    combo_step: 3,
+                    element: 1,
+                    style: 4,
+                    scale: 1.4,
+                    timer: 0.28,
+                    duration: 0.28,
+                });
                 self.rings.push(RingVfx {
                     pos: self.player_pos,
                     radius: 8.0,
@@ -5293,9 +7300,23 @@ impl GameEngine {
             }
             8 => {
                 self.hinokami_timer = self.hinokami_duration();
-                self.hit_flash = 0.18;
+                self.hit_flash = 0.16;
                 self.screen_shake = self.screen_shake.max(7.0);
-                self.pending_sfx.push("hinokami_roar".to_string());
+                self.pending_sfx.push("flame_ult_ignite".to_string());
+                self.spawn_flame_embers(self.player_pos, self.aim_dir, PI, 26, 1.6);
+                self.trigger_flame_burst_light(self.player_pos, 1.6);
+                self.slashes.push(SlashVfx {
+                    pos: self.player_pos,
+                    dir: self.aim_dir,
+                    radius: 78.0,
+                    fov_deg: 360.0,
+                    combo_step: 3,
+                    element: 2,
+                    style: 4,
+                    scale: 1.55,
+                    timer: 0.32,
+                    duration: 0.32,
+                });
                 self.rings.push(RingVfx {
                     pos: self.player_pos,
                     radius: 8.0,
@@ -5323,24 +7344,31 @@ impl GameEngine {
                 self.particles.push(Particle {
                     pos: self.player_pos.add(offset),
                     vel: offset.scale(1.5),
-                    size: if is_fire { 2.9 } else { 2.5 },
+                    size: if is_fire { 2.6 } else { 2.3 },
                     color: if is_fire { [255, 132, 34, 255] } else { [75, 220, 255, 255] },
                     emissive: true,
                     life: 0.24,
                     max_life: 0.24,
+                    kind: if is_fire { 3 } else { 2 },
                 });
             }
             let lv2 = self.skill_level_dmg_mult(2);
             let dmg = base * lv2 * if is_fire { 2.85 } else { 2.05 };
             let posture_hit = if is_fire { 3.3 } else { 2.4 };
             let mut hits = Vec::new();
+            let mut hit_indices = Vec::new();
             let mut broken = Vec::new();
+            let mut wall_hits = Vec::new();
             for (i, d) in self.demons.iter_mut().enumerate() {
                 if !d.asleep
                     && d.iframe_timer <= 0.0
                     && d.wheel_hit_cooldown <= 0.0
                     && d.pos.sub(self.player_pos).norm() <= (if is_fire { 40.0 } else { 34.0 }) + d.radius
                 {
+                    if let Some(wp) = wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos) {
+                        wall_hits.push(wp);
+                        continue;
+                    }
                     d.hp -= dmg;
                     d.posture = (d.posture - posture_hit).max(0.0);
                     d.posture_regen_delay = 2.8;
@@ -5352,13 +7380,20 @@ impl GameEngine {
                     d.last_hit_dir = self.water_wheel_dir;
                     d.vel = d.vel.add(self.water_wheel_dir.scale(if is_fire { 175.0 } else { 140.0 }));
                     hits.push(d.pos);
+                    hit_indices.push(i);
                     if d.hp > 0.0 && d.posture <= 0.0 && d.ai_state != AI_STUNNED {
                         broken.push(i);
                     }
                 }
             }
+            for wp in wall_hits {
+                self.spawn_wall_impact_sparks(wp, self.water_wheel_dir);
+            }
             if !hits.is_empty() {
                 self.camp_timer = 0.0;
+                for idx in hit_indices {
+                    self.break_stealth_and_alert(idx);
+                }
                 // NO ULT gain on hits — ULT fills EXCLUSIVELY from killing enemies (Section 2.2)!
                 self.pending_sfx.push("hit".to_string());
                 for p in hits {
@@ -5382,21 +7417,30 @@ impl GameEngine {
                 self.particles.push(Particle {
                     pos: self.player_pos.add(Vec2::new(self.rng.range(-9.0, 9.0), self.rng.range(-8.0, 6.0))),
                     vel: Vec2::new(self.rng.range(-18.0, 18.0), if is_fire { -38.0 } else { -25.0 }),
-                    size: if is_fire { 2.3 } else { 1.8 },
+                    size: if is_fire { 2.2 } else { 1.8 },
                     color: if is_fire { [255, 128, 36, 235] } else { [95, 230, 255, 210] },
                     emissive: true,
                     life: 0.32,
                     max_life: 0.32,
+                    kind: if is_fire { 3 } else { 2 },
                 });
             }
             // Burning Bones, Summer Sun scorches enemies brushed during high-speed flame steps!
             if is_fire && self.player_vel.norm() > 45.0 {
                 let burn_aura = base * self.skill_level_dmg_mult(3) * 0.45 * dt;
-                for d in &mut self.demons {
-                    if !d.asleep && d.pos.sub(self.player_pos).norm() <= 32.0 + d.radius {
+                let mut scorched_indices = Vec::new();
+                for (i, d) in self.demons.iter_mut().enumerate() {
+                    if !d.asleep
+                        && d.pos.sub(self.player_pos).norm() <= 32.0 + d.radius
+                        && wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos).is_none()
+                    {
                         d.hp -= burn_aura;
                         d.burn_timer = d.burn_timer.max(3.0);
+                        scorched_indices.push(i);
                     }
+                }
+                for idx in scorched_indices {
+                    self.break_stealth_and_alert(idx);
                 }
             }
         }
@@ -5415,17 +7459,27 @@ impl GameEngine {
             for wave_idx in ready {
                 let range = (if is_fire { 64.0 } else { 54.0 }) + wave_idx as f32 * 12.0;
                 let fov = (if is_fire { 160.0 } else { 110.0 }) + wave_idx as f32 * (if is_fire { 25.0 } else { 14.0 });
+                let step = (wave_idx % 3) + 1;
                 self.slashes.push(SlashVfx {
                     pos: self.player_pos,
                     dir: self.aim_dir,
                     radius: range,
                     fov_deg: fov,
-                    combo_step: (wave_idx % 3) + 1,
+                    combo_step: step,
                     element: if is_fire { 2 } else { 1 },
-                    timer: 0.20,
-                    duration: 0.20,
+                    style: 3,
+                    scale: 1.12 + wave_idx as f32 * 0.14,
+                    timer: 0.22,
+                    duration: 0.22,
                 });
-                self.pending_sfx.push(format!("slash{}", (wave_idx % 3) + 1));
+                if is_fire {
+                    self.pending_sfx.push(format!("flame_slash_{step}"));
+                    self.spawn_flame_embers(self.player_pos.add(self.aim_dir.scale(range * 0.45)), self.aim_dir, 1.1, 10, 1.15);
+                    self.trigger_flame_burst_light(self.player_pos, 1.15);
+                } else {
+                    self.pending_sfx.push(format!("water_slash_{step}"));
+                    self.spawn_water_burst(self.player_pos.add(self.aim_dir.scale(range * 0.45)), self.aim_dir, 1.0, 10, 4, 1.15);
+                }
                 self.apply_cone_slash(
                     self.player_pos,
                     self.aim_dir,
@@ -5453,25 +7507,37 @@ impl GameEngine {
                 self.particles.push(Particle {
                     pos: self.player_pos.add(Vec2::new(a.cos() * dist, a.sin() * dist)),
                     vel: tangent.scale(if is_fire { 120.0 } else { 95.0 }),
-                    size: if is_fire { 2.6 } else { 2.2 },
+                    size: if is_fire { 2.4 } else { 2.2 },
                     color: if is_fire { [255, 134, 34, 245] } else { [70, 210, 255, 240] },
                     emissive: true,
                     life: 0.26,
                     max_life: 0.26,
+                    kind: if is_fire { 3 } else { 2 },
                 });
             }
 
             if self.whirlpool_timer > 0.16 {
-                for d in &mut self.demons {
+                let mut pulled_indices = Vec::new();
+                for (i, d) in self.demons.iter_mut().enumerate() {
                     if d.asleep || d.kind == DEMON_TEONI {
                         continue;
                     }
                     let to_center = self.player_pos.sub(d.pos);
                     let dist = to_center.norm();
-                    if dist <= vortex_r && dist > 18.0 {
+                    if dist <= vortex_r
+                        && dist > 18.0
+                        && wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos).is_none()
+                    {
                         let pull = to_center.normalize().scale(185.0 * dt);
-                        d.pos = d.pos.add(pull);
+                        let cand = d.pos.add(pull);
+                        if !hits_wall_world(&self.tiles, &self.bridges, cand.x, cand.y) {
+                            d.pos = cand;
+                        }
+                        pulled_indices.push(i);
                     }
+                }
+                for idx in pulled_indices {
+                    self.break_stealth_and_alert(idx);
                 }
             } else if !self.whirlpool_burst_done {
                 self.whirlpool_burst_done = true;
@@ -5488,13 +7554,19 @@ impl GameEngine {
                 let burst_dmg = base * lv5 * if is_fire { 3.45 } else { 2.5 };
                 let posture_hit = if is_fire { 4.0 } else { 2.8 };
                 let mut hit_pos = Vec::new();
+                let mut hit_indices = Vec::new();
                 let mut broken = Vec::new();
+                let mut wall_hits = Vec::new();
                 for (i, d) in self.demons.iter_mut().enumerate() {
                     if d.asleep || d.iframe_timer > 0.0 {
                         continue;
                     }
                     let away = d.pos.sub(self.player_pos);
                     if away.norm() <= vortex_r + d.radius {
+                        if let Some(wp) = wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos) {
+                            wall_hits.push(wp);
+                            continue;
+                        }
                         let push_dir = away.normalize();
                         d.hp -= burst_dmg;
                         d.posture = (d.posture - posture_hit).max(0.0);
@@ -5506,9 +7578,19 @@ impl GameEngine {
                         d.last_hit_dir = push_dir;
                         d.vel = d.vel.add(push_dir.scale(if is_fire { 260.0 } else { 220.0 }));
                         hit_pos.push(d.pos);
+                        hit_indices.push(i);
                         if d.hp > 0.0 && d.posture <= 0.0 && d.ai_state != AI_STUNNED {
                             broken.push(i);
                         }
+                    }
+                }
+                for wp in wall_hits {
+                    self.spawn_wall_impact_sparks(wp, self.aim_dir);
+                }
+                if !hit_indices.is_empty() {
+                    self.camp_timer = 0.0;
+                    for idx in hit_indices {
+                        self.break_stealth_and_alert(idx);
                     }
                 }
                 for p in hit_pos {
@@ -5522,7 +7604,25 @@ impl GameEngine {
                 for idx in broken {
                     self.break_enemy_posture(idx);
                 }
-                self.pending_sfx.push(if is_fire { "hinokami_roar" } else { "hit" }.to_string());
+                self.slashes.push(SlashVfx {
+                    pos: self.player_pos,
+                    dir: self.aim_dir,
+                    radius: vortex_r,
+                    fov_deg: 360.0,
+                    combo_step: 3,
+                    element: if is_fire { 2 } else { 1 },
+                    style: 3,
+                    scale: 1.45,
+                    timer: 0.28,
+                    duration: 0.28,
+                });
+                if is_fire {
+                    self.spawn_flame_embers(self.player_pos, self.aim_dir, PI, 20, 1.45);
+                    self.trigger_flame_burst_light(self.player_pos, 1.45);
+                } else {
+                    self.spawn_water_burst(self.player_pos, self.aim_dir, PI, 18, 7, 1.35);
+                }
+                self.pending_sfx.push(if is_fire { "flame_ember_burst" } else { "water_ult_finish" }.to_string());
                 self.cleanup_dead_demons();
             }
         }
@@ -5533,17 +7633,24 @@ impl GameEngine {
             self.constant_flux_tick -= dt;
             self.iframe_timer = self.iframe_timer.max(0.20);
 
-            // Validate locked target: NEVER switch to another demon until the current target is DEAD!
-            let mut target_idx = self
-                .constant_flux_target_id
-                .and_then(|tid| self.demons.iter().position(|d| d.id == tid && d.hp > 0.0));
+            // Validate locked target: NEVER switch unless dead or occluded behind solid wall!
+            let mut target_idx = self.constant_flux_target_id.and_then(|tid| {
+                self.demons.iter().position(|d| {
+                    d.id == tid
+                        && d.hp > 0.0
+                        && wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos).is_none()
+                })
+            });
 
             if target_idx.is_none() {
-                // Current target dead or none -> chain immediately to nearest living demon within 340px!
+                // Current target dead/blocked or none -> chain immediately to nearest living demon in clear LOS within 340px!
                 let mut best_i = None;
                 let mut best_dist = 340.0f32;
                 for (i, d) in self.demons.iter().enumerate() {
                     if d.hp <= 0.0 {
+                        continue;
+                    }
+                    if wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos).is_some() {
                         continue;
                     }
                     let dist = d.pos.sub(self.player_pos).norm();
@@ -5561,18 +7668,19 @@ impl GameEngine {
                 }
             }
 
-            // Swirling Water Dragon foam trail particles following Tanjiro
-            for _ in 0..2 {
+            // Swirling Water Dragon foam & mist trail particles following Tanjiro
+            for k in 0..2 {
                 let ang = self.constant_flux_angle + self.rng.range(-0.6, 0.6);
                 let rad = self.rng.range(10.0, 26.0);
                 self.particles.push(Particle {
                     pos: self.player_pos.add(Vec2::new(ang.cos() * rad, ang.sin() * rad)),
                     vel: Vec2::new(self.rng.range(-25.0, 25.0), self.rng.range(-25.0, 25.0)),
-                    size: 2.6,
-                    color: [65, 225, 255, 240],
-                    emissive: true,
+                    size: if k == 0 { 2.4 } else { 3.0 },
+                    color: if k == 0 { [72, 228, 255, 245] } else { [180, 244, 255, 200] },
+                    emissive: k == 0,
                     life: 0.30,
                     max_life: 0.30,
+                    kind: if k == 0 { 2 } else { 4 },
                 });
             }
 
@@ -5592,22 +7700,8 @@ impl GameEngine {
                     self.constant_flux_angle = slash_ang;
                     let slash_dir = Vec2::new(slash_ang.cos(), slash_ang.sin());
 
-                    // Pick wall-safe exit point on the far side of the locked demon
-                    let mut exit_pos = t_pos.add(slash_dir.scale(26.0 + t_radius * 0.5));
-                    if self.hits_wall(exit_pos.x, exit_pos.y) {
-                        let mut found = false;
-                        for &try_dist in &[20.0f32, 14.0, -24.0, -16.0] {
-                            let cand = t_pos.add(slash_dir.scale(try_dist));
-                            if !self.hits_wall(cand.x, cand.y) {
-                                exit_pos = cand;
-                                found = true;
-                                break;
-                            }
-                        }
-                        if !found {
-                            exit_pos = t_pos;
-                        }
-                    }
+                    // Wall-safe step-traced exit point on the far side of the locked demon
+                    let (_, exit_pos) = self.compute_safe_dash_through(old_pos, t_pos, slash_dir);
 
                     // Water-Dragon omni-directional afterimage streak from old_pos -> t_pos -> exit_pos!
                     for step in 0..4 {
@@ -5620,17 +7714,19 @@ impl GameEngine {
                             color: [48, 212, 255],
                         });
                     }
-                    for _ in 0..10 {
+                    for idx_p in 0..10 {
                         let frac = self.rng.next_f32();
                         let p = old_pos.add(exit_pos.sub(old_pos).scale(frac));
+                        let is_mist = idx_p % 4 == 0;
                         self.particles.push(Particle {
                             pos: p.add(Vec2::new(self.rng.range(-4.0, 4.0), self.rng.range(-4.0, 4.0))),
                             vel: slash_dir.scale(self.rng.range(45.0, 125.0)),
-                            size: 2.8,
-                            color: if self.rng.next_f32() < 0.35 { [224, 252, 255, 255] } else { [42, 204, 255, 255] },
-                            emissive: true,
+                            size: if is_mist { 3.0 } else { 2.4 },
+                            color: if self.rng.next_f32() < 0.35 { [228, 252, 255, 255] } else { [42, 204, 255, 255] },
+                            emissive: !is_mist,
                             life: 0.34,
                             max_life: 0.34,
+                            kind: if is_mist { 4 } else { 2 },
                         });
                     }
 
@@ -5643,17 +7739,21 @@ impl GameEngine {
                         self.player_facing = Self::vec_to_facing(self.aim_dir, self.player_facing);
                     }
 
-                    // High-impact Water Dragon cleave VFX right across target
+                    // High-impact Water Dragon swirling torrent cleave VFX right across target
+                    let ult_scale = (1.30 + (self.constant_flux_hits as f32 * 0.08)).min(1.85);
                     self.slashes.push(SlashVfx {
                         pos: t_pos,
                         dir: slash_dir,
-                        radius: 36.0 + t_radius * 0.5,
-                        fov_deg: 175.0,
+                        radius: 38.0 + t_radius * 0.55,
+                        fov_deg: 190.0,
                         element: 1,
                         combo_step: ((self.constant_flux_hits % 3) + 1) as u8,
-                        timer: 0.22,
-                        duration: 0.22,
+                        style: 4,
+                        scale: ult_scale,
+                        timer: 0.24,
+                        duration: 0.24,
                     });
+                    self.spawn_water_burst(t_pos, slash_dir, 1.35, 10, 4, ult_scale);
 
                     // Massive escalating damage & posture break on the locked demon!
                     let d = &mut self.demons[ti];
@@ -5662,10 +7762,10 @@ impl GameEngine {
                     d.posture_regen_delay = 3.2;
                     d.hurt_flash = 0.14;
                     d.last_hit_dir = slash_dir;
-                    d.spotted_player = true;
                     let target_posture_zero = d.posture <= 0.0 && d.hp > 0.0;
                     let blood_pos = d.pos;
                     let blood_scale = if d.kind == DEMON_TEONI { 24.0 } else { 18.0 };
+                    self.break_stealth_and_alert(ti);
 
                     self.pending_blood.push([
                         blood_pos.x,
@@ -5683,7 +7783,8 @@ impl GameEngine {
                         true,
                     );
                     self.screen_shake = self.screen_shake.max(4.5);
-                    self.pending_sfx.push(if self.constant_flux_hits % 2 == 0 { "water_skill" } else { "slash3" }.to_string());
+                    self.pending_sfx.push("water_ult_strike".to_string());
+                    self.pending_sfx.push("pixel_spark_hit".to_string());
                     self.constant_flux_hits += 1;
 
                     if target_posture_zero {
@@ -5694,6 +7795,21 @@ impl GameEngine {
                     if let Some(tid) = self.constant_flux_target_id {
                         if !self.demons.iter().any(|d| d.id == tid && d.hp > 0.0) {
                             self.constant_flux_target_id = None;
+                            // Target killed during Water Ult -> crisp torrent finisher release!
+                            self.pending_sfx.push("water_ult_finish".to_string());
+                            self.slashes.push(SlashVfx {
+                                pos: t_pos,
+                                dir: slash_dir,
+                                radius: 56.0,
+                                fov_deg: 360.0,
+                                element: 1,
+                                combo_step: 3,
+                                style: 4,
+                                scale: 1.75,
+                                timer: 0.28,
+                                duration: 0.28,
+                            });
+                            self.spawn_water_burst(t_pos, slash_dir, PI, 16, 7, 1.6);
                         }
                     }
                 }
@@ -5701,6 +7817,20 @@ impl GameEngine {
 
             if self.constant_flux_timer <= 0.0 {
                 self.constant_flux_target_id = None;
+                self.pending_sfx.push("water_ult_finish".to_string());
+                self.slashes.push(SlashVfx {
+                    pos: self.player_pos,
+                    dir: self.aim_dir,
+                    radius: 66.0,
+                    fov_deg: 360.0,
+                    element: 1,
+                    combo_step: 3,
+                    style: 4,
+                    scale: 1.8,
+                    timer: 0.30,
+                    duration: 0.30,
+                });
+                self.spawn_water_burst(self.player_pos, self.aim_dir, PI, 18, 8, 1.65);
             }
         }
 
@@ -5711,11 +7841,12 @@ impl GameEngine {
                 self.particles.push(Particle {
                     pos: self.player_pos.add(Vec2::new(self.rng.range(-10.0, 10.0), self.rng.range(-12.0, 4.0))),
                     vel: Vec2::new(self.rng.range(-18.0, 18.0), self.rng.range(-55.0, -25.0)),
-                    size: 2.3,
+                    size: 2.2,
                     color: [255, 130, 35, 255],
                     emissive: true,
-                    life: 0.35,
-                    max_life: 0.35,
+                    life: 0.38,
+                    max_life: 0.38,
+                    kind: 3,
                 });
             }
 
@@ -5723,8 +7854,21 @@ impl GameEngine {
                 let burst_r = 112.0;
                 let burst_dmg = base * self.skill_level_dmg_mult(8) * 4.4;
                 self.screen_shake = 8.5;
-                self.hit_flash = 0.22;
-                self.pending_sfx.push("hinokami_roar".to_string());
+                self.hit_flash = 0.20;
+                self.pending_sfx.push("flame_ember_burst".to_string());
+                self.trigger_flame_burst_light(self.player_pos, 1.85);
+                self.slashes.push(SlashVfx {
+                    pos: self.player_pos,
+                    dir: self.aim_dir,
+                    radius: burst_r,
+                    fov_deg: 360.0,
+                    combo_step: 3,
+                    element: 2,
+                    style: 4,
+                    scale: 1.9,
+                    timer: 0.34,
+                    duration: 0.34,
+                });
                 self.rings.push(RingVfx {
                     pos: self.player_pos,
                     radius: 10.0,
@@ -5735,12 +7879,15 @@ impl GameEngine {
                 });
 
                 let mut hit_pos = Vec::new();
-                for d in &mut self.demons {
+                let mut hit_indices = Vec::new();
+                for (i, d) in self.demons.iter_mut().enumerate() {
                     if d.asleep || d.iframe_timer > 0.0 {
                         continue;
                     }
                     let away = d.pos.sub(self.player_pos);
-                    if away.norm() <= burst_r + d.radius {
+                    if away.norm() <= burst_r + d.radius
+                        && wall_blocks_segment_raw(&self.tiles, &self.bridges, self.player_pos, d.pos).is_none()
+                    {
                         let push_dir = away.normalize();
                         d.hp -= burst_dmg;
                         d.posture = (d.posture - 4.0).max(0.0);
@@ -5750,24 +7897,19 @@ impl GameEngine {
                         d.last_hit_dir = push_dir;
                         d.vel = d.vel.add(push_dir.scale(240.0));
                         hit_pos.push(d.pos);
+                        hit_indices.push(i);
+                    }
+                }
+                if !hit_indices.is_empty() {
+                    self.camp_timer = 0.0;
+                    for idx in hit_indices {
+                        self.break_stealth_and_alert(idx);
                     }
                 }
                 for p in hit_pos {
                     self.push_text(p.add(Vec2::new(0.0, -14.0)), &format!("{}", burst_dmg.round() as i32), "#ff9e3b", true);
                 }
-                for _ in 0..32 {
-                    let a = self.rng.range(0.0, PI * 2.0);
-                    let spd = self.rng.range(60.0, 195.0);
-                    self.particles.push(Particle {
-                        pos: self.player_pos,
-                        vel: Vec2::new(a.cos() * spd, a.sin() * spd),
-                        size: 3.0,
-                        color: [255, 140, 40, 255],
-                        emissive: true,
-                        life: 0.45,
-                        max_life: 0.45,
-                    });
-                }
+                self.spawn_flame_embers(self.player_pos, self.aim_dir, PI, 34, 1.9);
                 self.cleanup_dead_demons();
             }
         }
@@ -5775,16 +7917,20 @@ impl GameEngine {
 
     fn update_projectiles(&mut self, dt: f32) {
         let mut hit_texts = Vec::new();
+        let mut hit_indices = Vec::new();
         let tiles_ref = &self.tiles;
+        let bridges_ref = &self.bridges;
         for p in &mut self.projectiles {
             p.life -= dt;
             p.pos = p.pos.add(p.vel.scale(dt));
-            // Water/Fire Breathing slashes fly cleanly over mountain rivers (TILE_WATER) and stop only on solid walls!
-            if is_wall_only_tiles(tiles_ref, p.pos.x, p.pos.y) {
+            // Water/Fire Breathing slashes fly cleanly over mountain rivers (TILE_WATER) and stop on solid walls or bridge railings!
+            if is_wall_only_tiles(tiles_ref, p.pos.x, p.pos.y)
+                || hits_bridge_railing(bridges_ref, p.pos.x, p.pos.y)
+            {
                 p.life = 0.0;
                 continue;
             }
-            for d in &mut self.demons {
+            for (i, d) in self.demons.iter_mut().enumerate() {
                 if !d.asleep
                     && d.iframe_timer <= 0.0
                     && !p.hit_ids.contains(&d.id)
@@ -5800,11 +7946,16 @@ impl GameEngine {
                         d.burn_timer = 3.0;
                     }
                     hit_texts.push((d.pos, p.damage.round() as i32));
+                    hit_indices.push(i);
                 }
             }
         }
         self.projectiles.retain(|p| p.life > 0.0);
         if !hit_texts.is_empty() {
+            self.camp_timer = 0.0;
+            for idx in hit_indices {
+                self.break_stealth_and_alert(idx);
+            }
             self.pending_sfx.push("hit".to_string());
             for (pos, dmg) in hit_texts {
                 self.push_text(pos.add(Vec2::new(0.0, -12.0)), &format!("{dmg}"), "#7dcfff", false);
@@ -5861,6 +8012,7 @@ impl GameEngine {
                     emissive: false,
                     life: 0.38,
                     max_life: 0.38,
+                    kind: 0,
                 });
             }
 
@@ -5882,7 +8034,24 @@ impl GameEngine {
     // AMBIENT SPAWN CAP (Disabled >= 06:00) & 30s SILENT NON-INTERACTION ESCALATION (Section 2.4 & 2.5)
     // =========================================================================
     fn update_spawner_and_anti_camp(&mut self, dt: f32) {
-        // Section 2.4: No new demons can spawn after 06:00 sunrise OR during Teoni 1v1 Boss Battle!
+        // 18:00 Nightfall Swarm (Phase B): endless relentless waves of aggressive demons from all directions
+        // with NO failure modal — naturally overwhelms any player who failed to cross the Exit Bridge!
+        if self.game_minutes >= NIGHTFALL_SWARM_MIN && !self.in_map_2 {
+            self.camp_timer = 0.0;
+            self.nightfall_swarm_timer -= dt;
+            if self.nightfall_swarm_timer <= 0.0 && self.demons.len() < 48 {
+                self.nightfall_swarm_timer = 1.15;
+                let wave = [DEMON_SWIFT, DEMON_NORMAL, DEMON_BRUTE];
+                for &k in &wave {
+                    if self.demons.len() < 48 {
+                        self.spawn_demon_around_player(k, PERS_AMBUSHER, true);
+                    }
+                }
+            }
+            return;
+        }
+
+        // Section 2.4: No new demons spawn during safe daytime (06:00-18:00) OR during Teoni 1v1 Boss Battle!
         if self.game_minutes >= SUNRISE_START_MIN || (self.teoni_spawned && !self.teoni_defeated) {
             self.camp_timer = 0.0;
             return;
@@ -5895,12 +8064,16 @@ impl GameEngine {
                 && d.pos.sub(self.player_pos).norm() <= 280.0
         });
 
-        // Section 2.5: 30-Second Non-Interaction Escalation (Silent Ambush)
+        // Section 3.1: 40-Second Non-Interaction Escalation (with one-shot 30s Tanjiro warning dialogue!)
         // Counts up whenever NOT in active combat AND NOT walking the Stealth Red Thread!
         // Running in circles in empty forest does NOT reset this timer — only combat interaction resets it!
         if !in_active_combat && !self.stealth_thread.active {
             self.camp_timer += dt;
-            if self.camp_timer >= 30.0 {
+            if self.camp_timer >= 30.0 && !self.camp_warning_shown {
+                self.camp_warning_shown = true;
+                self.camp_warning_trigger = true;
+            }
+            if self.camp_timer >= 40.0 {
                 // Silent ambush wave: NO audio warning cue, NO floating text warning!
                 self.camp_timer = 0.0;
                 self.anti_camp_waves += 1;
@@ -5971,13 +8144,12 @@ impl GameEngine {
     }
 
     fn spawn_demon_at(&mut self, kind: u8, personality: u8, pos: Vec2, patrol_b: Vec2) {
-        // Section 2.3 & 2.4: Substantially thicker HP + Wide Randomized Spawn Stats (weak individuals to terrifying elites)!
+        // Phase 1.1: Further reduced enemy HP damage (~13-14% lower across all demon types for fair, tense fights)
         let (base_hp, base_atk, base_def, base_agi, base_speed, radius, base_damage, sight_range, sight_fov) = match kind {
-            DEMON_SWIFT => (135.0, 12.0, 8.0, 20.0, 86.0, 7.5, 13.0, 136.0, 88.0),
-            DEMON_BRUTE => (340.0, 18.0, 21.0, 8.0, 50.0, 10.5, 20.0, 116.0, 70.0),
-            // Teoni: higher total HP (760), slightly lowered ATK/damage so mistakes punish hard without cheap one-shots!
-            DEMON_TEONI => (760.0, 17.0, 22.0, 15.0, 60.0, 15.5, 18.0, 320.0, 140.0),
-            _ => (170.0, 11.0, 11.0, 11.0, 64.0, 8.0, 14.0, 124.0, 78.0),
+            DEMON_SWIFT => (135.0, 12.0, 8.0, 20.0, 86.0, 7.5, 9.0, 136.0, 88.0),
+            DEMON_BRUTE => (340.0, 18.0, 21.0, 8.0, 50.0, 10.5, 13.8, 116.0, 70.0),
+            DEMON_TEONI => (760.0, 17.0, 22.0, 15.0, 60.0, 15.5, 12.6, 320.0, 140.0),
+            _ => (170.0, 11.0, 11.0, 11.0, 64.0, 8.0, 9.6, 124.0, 78.0),
         };
 
         let (hp, atk, def, agi, speed, damage) = if kind == DEMON_TEONI {
@@ -6067,6 +8239,7 @@ impl GameEngine {
             last_hit_dir: Vec2::new(1.0, 0.0),
             anim_time: self.rng.range(0.0, 4.0),
             wheel_hit_cooldown: 0.0,
+            attack_cooldown: 0.0,
             stealth_seed,
             asleep: false,
         });
@@ -6133,7 +8306,7 @@ impl GameEngine {
     fn update_demons(&mut self, dt: f32) {
         let player_pos = self.player_pos;
         let player_vel = self.player_vel;
-        let is_sunrise = self.game_minutes >= SUNRISE_START_MIN;
+        let is_sunrise = self.game_minutes >= SUNRISE_START_MIN && self.game_minutes < NIGHTFALL_SWARM_MIN;
         let player_spamming_dash = self.player_dash_spam_count >= 2;
         let stealth_active_id = if self.stealth_thread.active {
             Some(self.stealth_thread.demon_id)
@@ -6157,6 +8330,10 @@ impl GameEngine {
         let mut new_rings = Vec::new();
         let mut new_sfx = Vec::new();
         let mut trigger_phase2_shake = false;
+        // [SPRINT 3 - BAB 5]: Background 2-State Enemy Markov combat exchanges (is_teoni, demon_idx)
+        let mut markov_exchanges: Vec<(bool, usize)> = Vec::new();
+        // [SPRINT 3 - BAB 5]: Foggy weather (weather == 1) noticeably reduces demon sight range & awareness!
+        let fog_sight_mult = if self.current_weather == 1 { 0.62 } else { 1.0 };
 
         let teoni_duel_active = self.teoni_spawned && !self.teoni_defeated;
         let positions: Vec<(Vec2, bool)> = self
@@ -6202,11 +8379,12 @@ impl GameEngine {
             d.opening_thread_timer = (d.opening_thread_timer - dt).max(0.0);
             d.slow_timer = (d.slow_timer - dt).max(0.0);
             d.wheel_hit_cooldown = (d.wheel_hit_cooldown - dt).max(0.0);
+            d.attack_cooldown = (d.attack_cooldown - dt).max(0.0);
             d.iframe_timer = (d.iframe_timer - dt).max(0.0);
             d.dash_cd = (d.dash_cd - dt).max(0.0);
             d.posture_regen_delay = (d.posture_regen_delay - dt).max(0.0);
 
-            // Section 2.4: Post-06:00 Sunlight Burn — surviving non-boss demons visibly burn and CANNOT attack!
+            // Section 2.4: Post-06:00 Sunlight Burn (06:00-18:00 daytime ONLY — 18:00 Nightfall Swarm does NOT burn!)
             if is_sunrise && d.kind != DEMON_TEONI {
                 d.sun_burning = true;
                 d.ai_state = AI_RECOVER;
@@ -6223,9 +8401,12 @@ impl GameEngine {
                         emissive: true,
                         life: 0.40,
                         max_life: 0.40,
+                        kind: 3,
                     });
                 }
                 continue;
+            } else {
+                d.sun_burning = false;
             }
 
             // Section 2.4: Teoni Phase 2 Enrage Surge at <= 50% HP!
@@ -6256,6 +8437,7 @@ impl GameEngine {
                         emissive: true,
                         life: 0.42,
                         max_life: 0.42,
+                        kind: 1,
                     });
                 }
             }
@@ -6298,11 +8480,13 @@ impl GameEngine {
             let dist_to_player = to_player.norm();
             let slow_mult = if d.slow_timer > 0.0 { 0.48 } else { 1.0 };
 
-            // Chapter 3.2: Line-of-Sight check via `trainer_can_see` (suppressed while player stays inside Stealth Red Thread!)
+            // [SPRINT 1 - BAB 3 - TUGAS 6 & SPRINT 3 - BAB 5]: Line-of-Sight check via `trainer_can_see`
+            // (suppressed while inside Stealth Red Thread; sight range scaled down during Foggy weather!)
+            let eff_sight = d.sight_range * fog_sight_mult;
             let can_see = if under_stealth {
                 false
             } else {
-                trainer_can_see(d.pos, d.dir, player_pos, d.sight_range, d.sight_fov)
+                trainer_can_see(d.pos, d.dir, player_pos, eff_sight, d.sight_fov)
             };
             d.seeing_player = can_see;
 
@@ -6316,9 +8500,9 @@ impl GameEngine {
                 }
             }
 
-            // Personality-specific detection
+            // Personality-specific detection (also dimmed in Foggy weather)
             if !d.spotted_player && !under_stealth {
-                if d.personality == PERS_AMBUSHER && dist_to_player <= 110.0 {
+                if d.personality == PERS_AMBUSHER && dist_to_player <= 110.0 * fog_sight_mult {
                     d.spotted_player = true;
                     d.alert_timer = 1.6;
                     d.dir = to_player.normalize();
@@ -6381,24 +8565,9 @@ impl GameEngine {
                         });
                     }
                     if d.dash_timer <= 0.0 {
-                        if d.counter_pending {
-                            // Section 2.3: Immediate Counter-Attack right after Reactive Dash!
-                            let cdir = to_player.normalize();
-                            let dir_use = if cdir.norm() > 1e-4 { cdir } else { d.dir };
-                            let multi = self.rng.next_f32() < 0.45;
-                            d.dir = dir_use;
-                            d.lunge_dir = dir_use;
-                            d.counter_pending = false;
-                            d.combo_hits_left = if multi { 2 + (self.rng.next_u64() % 2) as u8 } else { 1 };
-                            d.ai_state = AI_WINDUP;
-                            d.attack_is_heavy = false;
-                            d.state_timer = 0.20;
-                            d.windup_total = 0.20;
-                            d.attack_hit_applied = false;
-                            d.attack_posture_mult = 1.0;
-                        } else {
-                            d.ai_state = AI_CHASE;
-                        }
+                        // Phase 1.1: Enemy instant counter-attack removed — always resume AI_CHASE after dash!
+                        d.counter_pending = false;
+                        d.ai_state = AI_CHASE;
                     }
                 }
                 AI_CHASE => {
@@ -6415,6 +8584,7 @@ impl GameEngine {
                             let move_count = if d.teoni_phase >= 2 { 6 } else { 4 };
                             let choice = d.teoni_next_atk_idx % move_count;
                             d.teoni_next_atk_idx = d.teoni_next_atk_idx.wrapping_add(1);
+                            markov_exchanges.push((true, i));
                             match choice {
                                 0 if dist_to_player <= 82.0 => {
                                     // 1. Multi-Arm Flurry Barrage (4-hit alternating combo)
@@ -6511,7 +8681,7 @@ impl GameEngine {
                         d.dash_timer = 0.28;
                         d.iframe_timer = 0.30;
                         d.dash_cd = 1.6;
-                        d.counter_pending = true;
+                        d.counter_pending = false;
                         new_sfx.push("dodge".to_string());
                     } else if d.kind == DEMON_SWIFT && d.dash_cd <= 0.0 && dist_to_player > 72.0 && dist_to_player < 165.0 {
                         // Swift Demon signature long-range invulnerable flanking dash!
@@ -6533,24 +8703,38 @@ impl GameEngine {
                             _ => 48.0,
                         };
                         if dist_to_player <= lunge_trigger {
-                            // Section 2.3 Dual Attack Types:
-                            // Normal Attack (1.0x DMG): 0.20s startup + pinpoint RED eye glint!
-                            // Heavy Attack (1.5x DMG): 0.40s startup + pinpoint ORANGE eye glint!
-                            let heavy_chance = match d.kind {
-                                DEMON_BRUTE => 0.55,
-                                DEMON_SWIFT => 0.22,
-                                _ => 0.32,
-                            };
-                            let is_heavy = self.rng.next_f32() < heavy_chance;
-                            let wu = if is_heavy { 0.40 } else { 0.20 };
-                            d.ai_state = AI_WINDUP;
-                            d.attack_is_heavy = is_heavy;
-                            d.combo_hits_left = 1;
-                            d.state_timer = wu;
-                            d.windup_total = wu;
-                            d.lunge_dir = chase_dir;
-                            d.attack_hit_applied = false;
-                            d.attack_posture_mult = if is_heavy { 1.5 } else { 1.0 };
+                            if d.attack_cooldown <= 0.0
+                                && wall_blocks_segment_raw(&self.tiles, &self.bridges, d.pos, player_pos).is_none()
+                            {
+                                // Dual Attack Types:
+                                // Normal Attack (1.0x DMG): 0.20s startup + pinpoint RED eye glint!
+                                // Heavy Attack (1.5x DMG): 0.40s startup + pinpoint ORANGE eye glint!
+                                let heavy_chance = match d.kind {
+                                    DEMON_BRUTE => 0.55,
+                                    DEMON_SWIFT => 0.22,
+                                    _ => 0.32,
+                                };
+                                let is_heavy = self.rng.next_f32() < heavy_chance;
+                                let wu = if is_heavy { 0.40 } else { 0.20 };
+                                d.ai_state = AI_WINDUP;
+                                d.attack_is_heavy = is_heavy;
+                                d.combo_hits_left = 1;
+                                d.state_timer = wu;
+                                d.windup_total = wu;
+                                d.lunge_dir = chase_dir;
+                                d.attack_hit_applied = false;
+                                d.attack_posture_mult = if is_heavy { 1.5 } else { 1.0 };
+                                markov_exchanges.push((false, i));
+                            } else {
+                                // While inter-attack cooldown ticks down, circle/stalk at readable spacing!
+                                let perp = Vec2::new(-chase_dir.y, chase_dir.x);
+                                let side_sign = if d.id.is_multiple_of(2) { 1.0 } else { -1.0 };
+                                let keep_dist = if dist_to_player < lunge_trigger * 0.72 { -0.35 } else { 0.15 };
+                                desired_vel = chase_dir
+                                    .scale(d.speed * keep_dist * slow_mult)
+                                    .add(perp.scale(d.speed * 0.55 * side_sign * slow_mult))
+                                    .add(sep);
+                            }
                         }
                     }
                 }
@@ -6586,7 +8770,7 @@ impl GameEngine {
                                     }
                                     new_sfx.push("teoni_roar".to_string());
                                     d.ai_state = AI_CHASE;
-                                    d.state_timer = if d.teoni_phase >= 2 { 0.42 } else { 0.72 };
+                                    d.state_timer = d.inter_attack_cooldown();
                                 }
                                 TEONI_ATK_ERUPT_BARRAGE => {
                                     // Phase 2: 5 rapid tracking ground-eruption arm pillars along Tanjiro's path!
@@ -6640,7 +8824,7 @@ impl GameEngine {
                                         resolved: false,
                                     });
                                     d.ai_state = AI_CHASE;
-                                    d.state_timer = if d.teoni_phase >= 2 { 0.48 } else { 0.80 };
+                                    d.state_timer = d.inter_attack_cooldown();
                                 }
                                 TEONI_ATK_WHIP => {
                                     let whip_dir = d.lunge_dir.normalize();
@@ -6651,16 +8835,20 @@ impl GameEngine {
                                         fov_deg: 180.0,
                                         combo_step: 3,
                                         element: 4,
+                                        style: 1,
+                                        scale: 1.25,
                                         timer: 0.22,
                                         duration: 0.22,
                                     });
                                     new_sfx.push("heavy_slash".to_string());
-                                    if trainer_can_see(d.pos, whip_dir, player_pos, 82.0, 180.0) {
+                                    if trainer_can_see(d.pos, whip_dir, player_pos, 82.0, 180.0)
+                                        && wall_blocks_segment_raw(&self.tiles, &self.bridges, d.pos, player_pos).is_none()
+                                    {
                                         let kb = player_pos.sub(d.pos).normalize();
                                         pending_hits.push((i, d.atk, d.damage * 1.15, 1.35, kb));
                                     }
                                     d.ai_state = AI_CHASE;
-                                    d.state_timer = if d.teoni_phase >= 2 { 0.42 } else { 0.72 };
+                                    d.state_timer = d.inter_attack_cooldown();
                                 }
                                 _ => {
                                     // TEONI_ATK_FLURRY: rapid alternating claw/arm strikes!
@@ -6675,6 +8863,8 @@ impl GameEngine {
                                         fov_deg: 98.0,
                                         combo_step: (d.teoni_flurry_left % 2) + 1,
                                         element: 5,
+                                        style: 0,
+                                        scale: 1.0,
                                         timer: 0.15,
                                         duration: 0.15,
                                     });
@@ -6707,6 +8897,8 @@ impl GameEngine {
                                 fov_deg: if d.attack_is_heavy { 104.0 } else { 86.0 },
                                 combo_step: if d.attack_is_heavy { 3 } else { 1 },
                                 element: if d.attack_is_heavy { 6 } else { 5 }, // Jagged demon claw VFX!
+                                style: if d.attack_is_heavy { 1 } else { 0 },
+                                scale: 1.0,
                                 timer: 0.16,
                                 duration: 0.16,
                             });
@@ -6733,11 +8925,15 @@ impl GameEngine {
                                 fov_deg: 360.0,
                                 combo_step: 3,
                                 element: 6,
+                                style: 1,
+                                scale: 1.2,
                                 timer: 0.18,
                                 duration: 0.18,
                             });
                             new_sfx.push("slash3".to_string());
-                            if dist_to_player <= 62.0 {
+                            if dist_to_player <= 62.0
+                                && wall_blocks_segment_raw(&self.tiles, &self.bridges, d.pos, player_pos).is_none()
+                            {
                                 let kb = player_pos.sub(d.pos).normalize();
                                 pending_hits.push((i, d.atk, d.damage * 0.85, 1.1, kb));
                             }
@@ -6756,7 +8952,10 @@ impl GameEngine {
                         } else {
                             d.radius + 15.0
                         };
-                        if !d.attack_hit_applied && d.pos.sub(player_pos).norm() <= hit_reach {
+                        if !d.attack_hit_applied
+                            && d.pos.sub(player_pos).norm() <= hit_reach
+                            && wall_blocks_segment_raw(&self.tiles, &self.bridges, d.pos, player_pos).is_none()
+                        {
                             d.attack_hit_applied = true;
                             let kb = player_pos.sub(d.pos).normalize();
                             // Section 2.3: Normal = 1.0x DMG, Heavy = 1.5x DMG!
@@ -6773,7 +8972,7 @@ impl GameEngine {
                                 d.lunge_dir = player_pos.sub(d.pos).normalize();
                                 d.attack_hit_applied = false;
                             } else if d.kind != DEMON_TEONI && d.combo_hits_left > 1 {
-                                // Rapid multi-hit counter chain (Section 2.3)!
+                                // Rapid multi-hit counter chain
                                 d.combo_hits_left -= 1;
                                 d.ai_state = AI_WINDUP;
                                 d.attack_is_heavy = false;
@@ -6782,29 +8981,48 @@ impl GameEngine {
                                 d.lunge_dir = player_pos.sub(d.pos).normalize();
                                 d.attack_hit_applied = false;
                                 d.attack_posture_mult = 1.0;
+                            } else if d.kind != DEMON_TEONI
+                                && d.combo_hits_left == 1
+                                && dist_to_player <= 68.0
+                                && self.rng.next_f32() < d.followup_chain_chance()
+                                && wall_blocks_segment_raw(&self.tiles, &self.bridges, d.pos, player_pos).is_none()
+                            {
+                                // Aggression-scaled follow-up combo chain (0.10 + 0.55 * A)!
+                                d.combo_hits_left = 0;
+                                d.ai_state = AI_WINDUP;
+                                d.attack_is_heavy = false;
+                                d.state_timer = 0.20;
+                                d.windup_total = 0.20;
+                                d.lunge_dir = player_pos.sub(d.pos).normalize();
+                                d.attack_hit_applied = false;
+                                d.attack_posture_mult = 1.0;
                             } else {
-                                // Section 2.3 Relentless Aggression: ZERO long idle pauses! Immediate pivot back into pressure!
+                                // AGI & Type-based Aggression pacing:
+                                // Stalk/reposition pause = 1.20 - 0.95 * A; inter-attack cooldown = 1.85 - 1.50 * A
                                 d.ai_state = AI_RECOVER;
                                 d.teoni_attack = TEONI_ATK_NONE;
                                 d.combo_hits_left = 0;
-                                d.state_timer = match d.kind {
-                                    DEMON_TEONI => if d.teoni_phase >= 2 { 0.16 } else { 0.28 },
-                                    DEMON_BRUTE => 0.14,
-                                    DEMON_SWIFT => 0.08,
-                                    _ => 0.10,
-                                };
+                                d.state_timer = d.stalk_pause_duration();
+                                d.attack_cooldown = d.inter_attack_cooldown();
                             }
                         }
                     }
                 }
                 _ => {
-                    // Ultra-brief AI_RECOVER pivot (0.08-0.16s) -> immediately back to relentless AI_CHASE!
+                    // Stalk / reposition pause between lunges (1.20 - 0.95 * A) -> lateral strafe & spacing!
                     d.state_timer -= dt;
-                    desired_vel = to_player.normalize().scale(d.speed * 0.45 * slow_mult).add(sep.scale(0.35));
+                    let cdir = to_player.normalize();
+                    let perp = Vec2::new(-cdir.y, cdir.x);
+                    let side_sign = if d.id.is_multiple_of(2) { 1.0 } else { -1.0 };
+                    let radial = if dist_to_player < 42.0 { -0.28 } else { 0.30 };
+                    desired_vel = cdir
+                        .scale(d.speed * radial * slow_mult)
+                        .add(perp.scale(d.speed * 0.48 * side_sign * slow_mult))
+                        .add(sep.scale(0.45));
                     if d.state_timer <= 0.0 {
                         d.ai_state = AI_CHASE;
                         if d.kind == DEMON_TEONI {
-                            d.state_timer = if d.teoni_phase >= 2 { 0.30 } else { 0.55 };
+                            d.state_timer = d.inter_attack_cooldown();
                         }
                     }
                 }
@@ -6818,14 +9036,18 @@ impl GameEngine {
             d.vel = d.vel.add(desired_vel.sub(d.vel).scale(blend));
 
             let mut next = d.pos.add(d.vel.scale(dt));
-            if hits_wall_tiles(&self.tiles, next.x, d.pos.y) {
+            let hit_x = hits_wall_world(&self.tiles, &self.bridges, next.x, d.pos.y)
+                || Self::hits_solid_prop_in_grid(&self.collider_grid, next.x, d.pos.y);
+            if hit_x {
                 d.vel = d.vel.slide_along_wall(Vec2::new(1.0, 0.0));
                 next.x = d.pos.x;
                 if d.ai_state == AI_PATROL {
                     d.patrol_to_b = !d.patrol_to_b;
                 }
             }
-            if hits_wall_tiles(&self.tiles, next.x, next.y) {
+            let hit_y = hits_wall_world(&self.tiles, &self.bridges, next.x, next.y)
+                || Self::hits_solid_prop_in_grid(&self.collider_grid, next.x, next.y);
+            if hit_y {
                 d.vel = d.vel.slide_along_wall(Vec2::new(0.0, 1.0));
                 next.y = d.pos.y;
                 if d.ai_state == AI_PATROL {
@@ -6835,6 +9057,46 @@ impl GameEngine {
             d.pos = next;
             d.facing = Self::vec_to_facing(d.dir, d.facing);
         }
+
+        // [SPRINT 3 - BAB 5 - TUGAS 1]: Background 2-State Enemy Markov combat exchanges & battle_logs!
+        // Steps x(k+1) = ENEMY_TRANSITION * x(k), samples Attack/Defend to gently nudge cadence
+        // without overriding the AGI aggression curve, and queues idempotent battle_logs records.
+        for (is_teoni, d_idx) in markov_exchanges {
+            let next_probs = markov_advance(self.enemy_markov_probs, ENEMY_TRANSITION);
+            let (action_idx, next_seed) = markov_sample(next_probs, self.markov_seed);
+            self.markov_seed = next_seed;
+            self.enemy_markov_probs = next_probs;
+            self.enemy_markov_history.push(next_probs);
+            if self.enemy_markov_history.len() > 6 {
+                self.enemy_markov_history.remove(0);
+            }
+            let action = if action_idx == 0 { "attack" } else { "defend" };
+            self.enemy_markov_last_action = action.to_string();
+            if action_idx == 1 && d_idx < self.demons.len() {
+                // Subtle defensive cadence nudge (+0.12s caution) preserving AGI pacing!
+                self.demons[d_idx].attack_cooldown += 0.12;
+            }
+            self.live_battle_turn += 1;
+            let rec = BattleLogRecord {
+                battle_id: if is_teoni {
+                    "teoni_duel".to_string()
+                } else {
+                    "forest_skirmish".to_string()
+                },
+                turn_no: self.live_battle_turn,
+                enemy_action: action.to_string(),
+                prob_attack: next_probs[0],
+                prob_defend: next_probs[1],
+            };
+            self.battle_logs.push(rec);
+            if self.battle_logs.len() > 40 {
+                self.battle_logs.remove(0);
+            }
+            self.battle_logs_dirty = true;
+        }
+
+        // Phase C.4: Mid-combat Parry Tutorial trigger removed — tutorial now plays cleanly
+        // right after Tanjiro's opening monologue and before the gameplay HUD fades in!
 
         if trigger_phase2_shake {
             self.screen_shake = self.screen_shake.max(8.0);
@@ -6891,6 +9153,7 @@ impl GameEngine {
 
             if kind == DEMON_TEONI {
                 self.teoni_defeated = true;
+                self.teoni_save_prompt_timer = 9.0;
                 self.hazards.clear();
                 self.pending_sfx.push("dawn_victory".to_string());
             }
@@ -6975,6 +9238,7 @@ impl GameEngine {
                     emissive: is_ember,
                     life: self.rng.range(0.55, 1.05),
                     max_life: 1.05,
+                    kind: if is_ember { 3 } else { 0 },
                 });
             }
         }
@@ -7012,7 +9276,9 @@ impl GameEngine {
                 self.player_level += 1;
                 self.stat_points += 3;
                 self.skill_points += 1;
-                self.hp = (self.hp + self.max_hp() * 0.25).min(self.max_hp());
+                // Phase 1.1: Level Up Heal Reward — heal Tanjiro for 50% of Max HP!
+                let lvl_heal = (self.max_hp() * 0.50).round();
+                self.hp = (self.hp + lvl_heal).min(self.max_hp());
                 self.sp = (self.sp + self.max_sp() * 0.40).min(self.max_sp());
                 self.level_up_banner = 2.6;
                 self.pending_sfx.push("level_up".to_string());
@@ -7043,23 +9309,58 @@ impl GameEngine {
                     emissive: true,
                     life: 0.45,
                     max_life: 0.45,
+                    kind: 3,
                 });
             }
+        }
+
+        if self.flame_burst_light_timer > 0.0 {
+            self.flame_burst_light_timer = (self.flame_burst_light_timer - dt).max(0.0);
         }
 
         self.slashes.retain_mut(|s| {
             s.timer -= dt;
             s.timer > 0.0
         });
+        if self.slashes.len() > 48 {
+            let excess = self.slashes.len() - 48;
+            self.slashes.drain(0..excess);
+        }
 
         self.particles.retain_mut(|p| {
             p.life -= dt;
-            p.pos = p.pos.add(p.vel.scale(dt));
-            p.vel = p.vel.scale(0.95);
+            match p.kind {
+                1 => {
+                    // Directional pixel sparks: fast crisp drag
+                    p.pos = p.pos.add(p.vel.scale(dt));
+                    p.vel = p.vel.scale(0.89);
+                }
+                2 => {
+                    // Water droplets / spray: subtle gravity arc
+                    p.vel.y += 52.0 * dt;
+                    p.pos = p.pos.add(p.vel.scale(dt));
+                    p.vel = p.vel.scale(0.94);
+                }
+                3 => {
+                    // Rising flame embers / cinders: gentle upward buoyancy
+                    p.vel.y -= 36.0 * dt;
+                    p.pos = p.pos.add(p.vel.scale(dt));
+                    p.vel = p.vel.scale(0.95);
+                }
+                4 => {
+                    // Water mist puff: slow floaty dissipation
+                    p.pos = p.pos.add(p.vel.scale(dt));
+                    p.vel = p.vel.scale(0.91);
+                }
+                _ => {
+                    p.pos = p.pos.add(p.vel.scale(dt));
+                    p.vel = p.vel.scale(0.95);
+                }
+            }
             p.life > 0.0
         });
-        if self.particles.len() > 260 {
-            let excess = self.particles.len() - 260;
+        if self.particles.len() > 300 {
+            let excess = self.particles.len() - 300;
             self.particles.drain(0..excess);
         }
 
@@ -7068,11 +9369,19 @@ impl GameEngine {
             t.pos.y -= 24.0 * dt;
             t.life > 0.0
         });
+        if self.texts.len() > 64 {
+            let excess = self.texts.len() - 64;
+            self.texts.drain(0..excess);
+        }
 
         self.afterimages.retain_mut(|a| {
             a.alpha -= dt * 3.0;
             a.alpha > 0.0
         });
+        if self.afterimages.len() > 48 {
+            let excess = self.afterimages.len() - 48;
+            self.afterimages.drain(0..excess);
+        }
 
         self.rings.retain_mut(|r| {
             r.life -= dt;
@@ -7080,6 +9389,10 @@ impl GameEngine {
             r.radius = r.radius + (r.max_radius - r.radius) * frac.min(1.0);
             r.life > 0.0
         });
+        if self.rings.len() > 32 {
+            let excess = self.rings.len() - 32;
+            self.rings.drain(0..excess);
+        }
     }
 
     fn push_text(&mut self, pos: Vec2, text: &str, color: &str, large: bool) {
@@ -7101,22 +9414,29 @@ impl GameEngine {
     }
 
     fn update_camera(&mut self, dt: f32) {
-        // Section 4.1: ZERO mouse camera shifting (prevents motion sickness & allows cursor over Tanjiro's center!)
-        // Camera tracks Tanjiro smoothly and ONLY zooms/shifts during executions, struggle, and stealth thread.
-        let focus = if self.exec_state.stage != EXEC_NONE
+        // ZERO mouse camera shifting; frame-rate-independent exponential smoothing for
+        // camera focus blending & tracking across Red Thread, Stealth Kill, and Execution!
+        let target_weight = if self.exec_state.stage != EXEC_NONE
             || self.cinematic_timer > 0.0
             || self.struggle.active
-            || (self.stealth_thread.active && self.stealth_thread.proximity > 0.05)
         {
-            self.cam_focus
+            1.0
+        } else if self.stealth_prox_smooth > 0.005 {
+            0.35 * self.stealth_prox_smooth
         } else {
-            self.player_pos
+            0.0
         };
+        let w_alpha = 1.0 - (-7.0 * dt).exp();
+        self.cam_focus_weight += (target_weight - self.cam_focus_weight) * w_alpha;
+
+        let focus = self
+            .player_pos
+            .add(self.cam_focus.sub(self.player_pos).scale(self.cam_focus_weight));
         let target = Vec2::new(
             (focus.x - VIEW_W * 0.5).clamp(0.0, WORLD_W - VIEW_W),
             (focus.y - VIEW_H * 0.5).clamp(0.0, WORLD_H - VIEW_H),
         );
-        let smooth = (11.0 * dt).min(1.0);
-        self.cam_pos = self.cam_pos.add(target.sub(self.cam_pos).scale(smooth));
+        let cam_alpha = 1.0 - (-10.0 * dt).exp();
+        self.cam_pos = self.cam_pos.add(target.sub(self.cam_pos).scale(cam_alpha));
     }
 }

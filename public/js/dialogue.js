@@ -7,7 +7,7 @@ export const DIALOGUE_SCRIPTS = {
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'tense',
+      emotion: 'serious',
       text: 'The night air smells sharp with ash and iron... Wisteria lines the lower ridge, trapping every demon inside Mount Fujikasane.',
     },
     {
@@ -19,8 +19,16 @@ export const DIALOGUE_SCRIPTS = {
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'determined',
+      emotion: 'determined_smile',
       text: 'Watch their stance, deflect their strikes, and follow the red thread when they leave an opening. I will not fall here.',
+    },
+  ],
+  camp_warning: [
+    {
+      speaker: 'tanjiro',
+      speakerName: 'Tanjiro Kamado',
+      emotion: 'panic_worried',
+      text: "I can't stay for a long time, or the demons will find me.",
     },
   ],
   teoni: [
@@ -33,7 +41,7 @@ export const DIALOGUE_SCRIPTS = {
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'shocked',
+      emotion: 'shocked_heavy',
       text: 'Dozens of grotesque arms coiled around his body! The stench of blood on this demon is overwhelming...',
     },
     {
@@ -45,7 +53,7 @@ export const DIALOGUE_SCRIPTS = {
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'determined',
+      emotion: 'angry',
       text: 'No more! Total Concentration—I will sever your neck and avenge every disciple who fell on Mount Fujikasane!',
     },
   ],
@@ -53,13 +61,13 @@ export const DIALOGUE_SCRIPTS = {
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'injured',
+      emotion: 'exhausted_sleepy',
       text: 'The heavy scent of malice is fading... Teoni has finally crumbled into ash.',
     },
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'determined',
+      emotion: 'smile_soft',
       text: 'Golden sunlight is pouring through the wisteria canopy. Dawn has arrived—I survived Final Selection.',
     },
   ],
@@ -170,9 +178,6 @@ export class DialogueEngine {
     const line = this.lines[idx];
     this.el.speaker.textContent = (line.speakerName || line.speaker).toUpperCase();
     this.el.speaker.style.color = line.speaker === 'teoni' ? '#ff5470' : '#ffffff';
-    if (this.el.emotionTag) {
-      this.el.emotionTag.textContent = line.emotion.toUpperCase();
-    }
     this.el.text.textContent = '';
     if (this.el.nextHint) {
       this.el.nextHint.classList.add('hidden');
@@ -180,7 +185,7 @@ export class DialogueEngine {
 
     const url = this.assets.getPortraitUrl(line.speaker, line.emotion);
     this.el.portrait.src = url;
-    this.el.portrait.alt = `${line.speakerName || line.speaker} (${line.emotion})`;
+    this.el.portrait.alt = line.speakerName || line.speaker;
     this.updateSkipProgress(0);
   }
 

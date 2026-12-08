@@ -126,22 +126,24 @@ export class AssetManager {
     });
   }
 
-  drawFrame(ctx, key, frameIndex, dx, dy, flipX = false) {
+  drawFrame(ctx, key, frameIndex, dx, dy, flipX = false, destW = null, destH = null) {
     const sheet = this.sheets.get(key);
     if (!sheet) return;
     const f = ((Math.floor(frameIndex) % sheet.frames) + sheet.frames) % sheet.frames;
     const sx = f * sheet.frameWidth;
-    const w = sheet.frameWidth;
-    const h = sheet.frameHeight;
+    const sw = sheet.frameWidth;
+    const sh = sheet.frameHeight;
+    const dw = destW !== null ? destW : (sheet.worldW || sw);
+    const dh = destH !== null ? destH : (sheet.worldH || sh);
 
     if (flipX) {
       ctx.save();
-      ctx.translate(Math.round(dx + w), Math.round(dy));
+      ctx.translate(Math.round(dx + dw), Math.round(dy));
       ctx.scale(-1, 1);
-      ctx.drawImage(sheet.source, sx, 0, w, h, 0, 0, w, h);
+      ctx.drawImage(sheet.source, sx, 0, sw, sh, 0, 0, dw, dh);
       ctx.restore();
     } else {
-      ctx.drawImage(sheet.source, sx, 0, w, h, Math.round(dx), Math.round(dy), w, h);
+      ctx.drawImage(sheet.source, sx, 0, sw, sh, Math.round(dx), Math.round(dy), dw, dh);
     }
   }
 
@@ -152,7 +154,24 @@ export class AssetManager {
   getPortraitUrl(speaker, emotion) {
     const key = `portrait_${speaker}_${emotion}`;
     if (this.portraitUrls.has(key)) return this.portraitUrls.get(key);
-    const fallbackKey = speaker === 'teoni' ? 'portrait_teoni_menacing' : 'portrait_tanjiro_neutral';
+    // Expression alias table so semantic emotions map cleanly to copied PNG names!
+    if (speaker === 'tanjiro') {
+      const aliasMap = {
+        tense: 'serious',
+        determined: 'determined_smile',
+        worried: 'panic_worried',
+        shocked: 'shocked_heavy',
+        injured: 'panic_heavy',
+      };
+      const aliased = aliasMap[emotion];
+      if (aliased && this.portraitUrls.has(`portrait_tanjiro_${aliased}`)) {
+        return this.portraitUrls.get(`portrait_tanjiro_${aliased}`);
+      }
+      if (this.portraitUrls.has('portrait_tanjiro_serious')) {
+        return this.portraitUrls.get('portrait_tanjiro_serious');
+      }
+    }
+    const fallbackKey = speaker === 'teoni' ? 'portrait_teoni_neutral' : 'portrait_tanjiro_neutral';
     return this.portraitUrls.get(fallbackKey) || '';
   }
 
@@ -161,13 +180,17 @@ export class AssetManager {
   }
 
   buildProgrammaticAssets() {
-    // Tanjiro 32x32 walk sheets (4 directions x 4 frames) + guard stance
-    this.sheets.set('tanjiro_walk_down', this.makeTanjiroSheet('down'));
-    this.sheets.set('tanjiro_walk_up', this.makeTanjiroSheet('up'));
-    this.sheets.set('tanjiro_walk_left', this.makeTanjiroSheet('left'));
-    this.sheets.set('tanjiro_walk_right', this.makeTanjiroSheet('right'));
-    this.sheets.set('tanjiro_slash', this.makeTanjiroSheet('down'));
-    this.sheets.set('tanjiro_guard', this.makeTanjiroSheet('down'));
+    // Phase 2.1: Detailed 64x64 Tanjiro Sprite Sheets (scaled cleanly to 32x32 world units at 2x pixel density!)
+    for (const dir of ['down', 'up', 'left', 'right']) {
+      this.sheets.set(`tanjiro_idle_${dir}`, this.makeTanjiroSheet(dir, 'idle'));
+      this.sheets.set(`tanjiro_walk_${dir}`, this.makeTanjiroSheet(dir, 'walk'));
+      this.sheets.set(`tanjiro_guard_${dir}`, this.makeTanjiroSheet(dir, 'guard'));
+      this.sheets.set(`tanjiro_parry_${dir}`, this.makeTanjiroSheet(dir, 'parry'));
+      this.sheets.set(`tanjiro_dash_${dir}`, this.makeTanjiroSheet(dir, 'dash'));
+      this.sheets.set(`tanjiro_hurt_${dir}`, this.makeTanjiroSheet(dir, 'hurt'));
+    }
+    this.sheets.set('tanjiro_slash', this.sheets.get('tanjiro_walk_down'));
+    this.sheets.set('tanjiro_guard', this.sheets.get('tanjiro_guard_down'));
 
     // 3 Forest Demon Archetypes (32x32 x 4 frames) + Boss Teoni (48x48 x 4 frames)
     this.sheets.set('demon_normal', this.makeDemonSheet('normal'));
@@ -187,6 +210,10 @@ export class AssetManager {
     this.sheets.set('wisteria_lantern', this.makeLanternSheet(1));
     this.sheets.set('torii_gate', this.makeToriiGate());
     this.sheets.set('canopy_parallax', this.makeCanopySheet());
+    // Phase 2.2: Atmospheric Translucent Cloud Parallax Sheets (night / dawn-day / overcast rain)
+    this.sheets.set('cloud_night', this.makeCloudSheet('night'));
+    this.sheets.set('cloud_day', this.makeCloudSheet('day'));
+    this.sheets.set('cloud_rain', this.makeCloudSheet('rain'));
 
     // 8 Skill Icons (24x24 pixel art)
     for (let id = 1; id <= 8; id++) {
@@ -217,93 +244,266 @@ export class AssetManager {
     }
   }
 
-  makeTanjiroSheet(dir) {
-    const frames = 4;
-    const { canvas, ctx } = createCanvas(32 * frames, 32);
+  // Phase 2.1: High-Detail 64x64 Programmatic Tanjiro Sprite (scaled cleanly to 32x32 world units!)
+  // Rich anatomical proportions, shaded checkered ichimatsu haori folds, scarf/collar, obi belt,
+  // Nichirin scabbard, hanafuda earrings, and distinct idle/walk/guard/parry/dash/hurt poses.
+  makeTanjiroSheet(dir, pose = 'walk') {
+    const frames = pose === 'walk' || pose === 'idle' ? 4 : 2;
+    const S = 64;
+    const { canvas, ctx } = createCanvas(S * frames, S);
 
     for (let f = 0; f < frames; f++) {
-      const ox = f * 32;
-      const bob = f === 1 || f === 3 ? -1 : 0;
-      const legL = f === 1 ? -1 : f === 3 ? 1 : 0;
-      const legR = -legL;
+      const ox = f * S;
+      let bob = 0;
+      let leanX = 0;
+      let crouch = 0;
+      let legL = 0;
+      let legR = 0;
+      let coatFlare = 0;
+      let earringSway = 0;
 
-      px(ctx, ox + 10, 28, 12, 3, 'rgba(6, 10, 18, 0.55)');
-      px(ctx, ox + 12, 25 + legL, 3, 4, '#dfe6ee');
-      px(ctx, ox + 17, 25 + legR, 3, 4, '#dfe6ee');
-      px(ctx, ox + 12, 28 + legL, 3, 2, '#5c3a21');
-      px(ctx, ox + 17, 28 + legR, 3, 2, '#5c3a21');
+      if (pose === 'idle') {
+        bob = f === 1 ? -1 : f === 2 ? -2 : f === 3 ? -1 : 0;
+        earringSway = f === 1 ? 1 : f === 3 ? -1 : 0;
+      } else if (pose === 'walk') {
+        bob = f === 1 || f === 3 ? -2 : 0;
+        legL = f === 1 ? -3 : f === 3 ? 3 : 0;
+        legR = -legL;
+        coatFlare = f === 1 || f === 3 ? 2 : 0;
+        earringSway = f === 1 ? -1 : f === 3 ? 1 : 0;
+      } else if (pose === 'guard') {
+        crouch = 3;
+        bob = 2;
+        legL = -2;
+        legR = 2;
+        coatFlare = 2;
+      } else if (pose === 'parry') {
+        crouch = 2;
+        bob = 0;
+        legL = -3;
+        legR = 3;
+        coatFlare = 4;
+        earringSway = 2;
+      } else if (pose === 'dash') {
+        crouch = 3;
+        bob = 2;
+        leanX = dir === 'left' ? -4 : dir === 'right' ? 4 : 0;
+        legL = -4;
+        legR = 4;
+        coatFlare = 6;
+        earringSway = dir === 'left' ? 3 : -3;
+      } else if (pose === 'hurt') {
+        bob = 2;
+        leanX = dir === 'left' ? 3 : dir === 'right' ? -3 : (f === 0 ? -2 : 2);
+        crouch = 2;
+        coatFlare = 3;
+      }
 
-      px(ctx, ox + 11, 21 + bob, 10, 5, '#191f2b');
-      px(ctx, ox + 11, 20 + bob, 10, 1, '#e8edf5');
+      // Soft contact base shadow
+      px(ctx, ox + 19, 55, 26, 5, 'rgba(6, 10, 18, 0.52)');
+      px(ctx, ox + 22, 57, 20, 3, 'rgba(4, 7, 14, 0.42)');
 
-      const haoriTop = 13 + bob;
-      const haoriX = dir === 'left' || dir === 'right' ? 11 : 9;
-      const haoriW = dir === 'left' || dir === 'right' ? 10 : 14;
-      for (let hy = 0; hy < 9; hy++) {
-        for (let hx = 0; hx < haoriW; hx++) {
-          const check = (Math.floor(hx / 2) + Math.floor(hy / 2)) % 2 === 0;
-          px(ctx, ox + haoriX + hx, haoriTop + hy, 1, 1, check ? '#1b9e6e' : '#10151c');
+      // --- LEGS: Zori Sandals, White Kyahan Shin Wraps & Pleated Dark Hakama ---
+      const lFootX = dir === 'left' || dir === 'right' ? 27 + legL : 22;
+      const rFootX = dir === 'left' || dir === 'right' ? 31 + legR : 35;
+      const lFootY = 48 + (dir === 'down' || dir === 'up' ? legL : 0);
+      const rFootY = 48 + (dir === 'down' || dir === 'up' ? legR : 0);
+
+      // Left leg wrap + sandal
+      px(ctx, ox + lFootX, lFootY, 7, 7, '#dfe6ef');
+      px(ctx, ox + lFootX + 1, lFootY + 1, 5, 1, '#bcc7d6');
+      px(ctx, ox + lFootX + 1, lFootY + 4, 5, 1, '#bcc7d6');
+      px(ctx, ox + lFootX - 1, lFootY + 6, 8, 3, '#6e472b');
+      px(ctx, ox + lFootX + 1, lFootY + 6, 4, 2, '#b82e3b'); // crimson zori thong
+
+      // Right leg wrap + sandal
+      px(ctx, ox + rFootX, rFootY, 7, 7, '#dfe6ef');
+      px(ctx, ox + rFootX + 1, rFootY + 1, 5, 1, '#bcc7d6');
+      px(ctx, ox + rFootX + 1, rFootY + 4, 5, 1, '#bcc7d6');
+      px(ctx, ox + rFootX, rFootY + 6, 8, 3, '#6e472b');
+      px(ctx, ox + rFootX + 2, rFootY + 6, 4, 2, '#b82e3b');
+
+      // Pleated Corps Hakama trousers
+      const hipY = 39 + bob + crouch;
+      px(ctx, ox + 20 + leanX, hipY, 24, 11, '#141924');
+      px(ctx, ox + 22 + leanX, hipY + 1, 8, 9, '#1c2333');
+      px(ctx, ox + 34 + leanX, hipY + 1, 8, 9, '#1c2333');
+      px(ctx, ox + 31 + leanX, hipY + 2, 2, 8, '#0c0f17'); // center pleat crease
+
+      // Crisp White Corps Belt (Obi) + Brass Buckle
+      px(ctx, ox + 20 + leanX, hipY - 2, 24, 3, '#ebeef4');
+      px(ctx, ox + 20 + leanX, hipY, 24, 1, '#c3cad6');
+      if (dir === 'down') {
+        px(ctx, ox + 30 + leanX, hipY - 2, 4, 3, '#d4af5f');
+      }
+
+      // --- NICHIRIN SCABBARD (SAYA) AT WAIST ---
+      if (dir === 'left') {
+        px(ctx, ox + 32 + leanX, hipY - 3, 19, 3, '#0e1118');
+        px(ctx, ox + 32 + leanX, hipY - 3, 19, 1, '#2a3345');
+        px(ctx, ox + 29 + leanX, hipY - 3, 4, 3, '#a82638');
+        px(ctx, ox + 49 + leanX, hipY - 3, 2, 3, '#c8a65a');
+      } else if (dir === 'right') {
+        px(ctx, ox + 13 + leanX, hipY - 3, 19, 3, '#0e1118');
+        px(ctx, ox + 13 + leanX, hipY - 3, 19, 1, '#2a3345');
+        px(ctx, ox + 31 + leanX, hipY - 3, 4, 3, '#a82638');
+        px(ctx, ox + 13 + leanX, hipY - 3, 2, 3, '#c8a65a');
+      } else {
+        px(ctx, ox + 14 + leanX, hipY - 5, 5, 11, '#0d1017');
+        px(ctx, ox + 15 + leanX, hipY - 5, 3, 2, '#c8a65a');
+        px(ctx, ox + 15 + leanX, hipY - 2, 3, 2, '#a82638');
+      }
+
+      // --- TORSO: ICHIMATSU GREEN/BLACK HAORI WITH DRAPED FOLDS & CORPS GAKURAN ---
+      const haoriTop = 24 + bob + crouch;
+      const isSide = dir === 'left' || dir === 'right';
+      const haoriX = (isSide ? 21 : 17) + leanX;
+      const haoriW = isSide ? 22 : 30;
+      const haoriH = 18;
+
+      // Subtle fluttering lower haori tail wings
+      if (coatFlare > 0) {
+        px(ctx, ox + haoriX - coatFlare, haoriTop + 12, coatFlare + 2, 6, '#147a54');
+        px(ctx, ox + haoriX + haoriW - 2, haoriTop + 12, coatFlare + 2, 6, '#0e131a');
+      }
+
+      // Main checkered Ichimatsu pattern (4x4 crisp checks with shaded pleats!)
+      for (let hy = 0; hy < haoriH; hy += 2) {
+        for (let hx = 0; hx < haoriW; hx += 2) {
+          const check = (Math.floor(hx / 4) + Math.floor(hy / 4)) % 2 === 0;
+          const edgeShadow = hx <= 2 || hx >= haoriW - 4 || hy >= haoriH - 2;
+          const col = check
+            ? (edgeShadow ? '#137752' : '#1fa875')
+            : (edgeShadow ? '#0a0d12' : '#121821');
+          px(ctx, ox + haoriX + hx, haoriTop + hy, 2, 2, col);
         }
       }
+      // Subtle top shoulder highlight & crisp dark outline
+      px(ctx, ox + haoriX + 2, haoriTop, haoriW - 4, 2, '#2ac48a');
+      px(ctx, ox + haoriX - 1, haoriTop + 2, 1, haoriH - 2, '#090c10');
+      px(ctx, ox + haoriX + haoriW, haoriTop + 2, 1, haoriH - 2, '#090c10');
+
+      // Demon Slayer Corps Black Gakuran Uniform & Stand Collar (front/side reveal)
       if (dir === 'down') {
-        px(ctx, ox + 14, haoriTop, 4, 7, '#1b202c');
-        px(ctx, ox + 15, haoriTop + 2, 2, 1, '#d8c593');
-        px(ctx, ox + 15, haoriTop + 4, 2, 1, '#d8c593');
-      }
-
-      if (dir === 'left') {
-        px(ctx, ox + 16, 19 + bob, 9, 2, '#0d1016');
-        px(ctx, ox + 14, 19 + bob, 2, 2, '#a32638');
-      } else if (dir === 'right') {
-        px(ctx, ox + 7, 19 + bob, 9, 2, '#0d1016');
-        px(ctx, ox + 16, 19 + bob, 2, 2, '#a32638');
-      } else {
-        px(ctx, ox + 7, 18 + bob, 3, 5, '#0d1016');
-      }
-
-      const headY = 5 + bob;
-      px(ctx, ox + 10, headY, 12, 9, '#32101a');
-      px(ctx, ox + 9, headY + 2, 14, 6, '#32101a');
-      px(ctx, ox + 11, headY - 1, 3, 2, '#6c1f33');
-      px(ctx, ox + 15, headY - 2, 4, 3, '#6c1f33');
-      px(ctx, ox + 19, headY, 3, 2, '#5a1a2b');
-      px(ctx, ox + 10, headY + 2, 2, 3, '#5a1a2b');
-      px(ctx, ox + 20, headY + 2, 2, 3, '#5a1a2b');
-
-      if (dir === 'down') {
-        px(ctx, ox + 11, headY + 4, 10, 5, '#f6d2b6');
-        px(ctx, ox + 12, headY + 3, 2, 2, '#9c2235');
-        px(ctx, ox + 12, headY + 6, 2, 2, '#4a121d');
-        px(ctx, ox + 18, headY + 6, 2, 2, '#4a121d');
-        px(ctx, ox + 12, headY + 6, 1, 1, '#ffccd5');
-        px(ctx, ox + 18, headY + 6, 1, 1, '#ffccd5');
-        px(ctx, ox + 10, headY + 8, 1, 3, '#f2f5f9');
-        px(ctx, ox + 10, headY + 9, 1, 1, '#e63946');
-        px(ctx, ox + 21, headY + 8, 1, 3, '#f2f5f9');
-        px(ctx, ox + 21, headY + 9, 1, 1, '#e63946');
+        px(ctx, ox + 27 + leanX, haoriTop, 10, 15, '#191f2b');
+        px(ctx, ox + 28 + leanX, haoriTop - 2, 8, 4, '#131721'); // high stand collar
+        px(ctx, ox + 30 + leanX, haoriTop - 2, 4, 2, '#e6edf6'); // crisp white inner neckband
+        // Gold uniform buttons
+        px(ctx, ox + 31 + leanX, haoriTop + 4, 2, 2, '#e2c574');
+        px(ctx, ox + 31 + leanX, haoriTop + 9, 2, 2, '#e2c574');
+        // Shaded vertical haori lapel folds
+        px(ctx, ox + 26 + leanX, haoriTop + 1, 1, 16, '#080a0f');
+        px(ctx, ox + 37 + leanX, haoriTop + 1, 1, 16, '#080a0f');
       } else if (dir === 'up') {
-        px(ctx, ox + 10, headY + 2, 12, 7, '#2d0f18');
-        px(ctx, ox + 12, headY + 2, 8, 4, '#5a1b2c');
-        px(ctx, ox + 9, headY + 8, 1, 3, '#f2f5f9');
-        px(ctx, ox + 22, headY + 8, 1, 3, '#f2f5f9');
+        px(ctx, ox + 27 + leanX, haoriTop - 2, 10, 4, '#131721'); // rear collar
+        px(ctx, ox + 31 + leanX, haoriTop + 2, 2, 15, 'rgba(6, 9, 14, 0.45)'); // back seam fold
       } else if (dir === 'left') {
-        px(ctx, ox + 10, headY + 4, 7, 5, '#f6d2b6');
-        px(ctx, ox + 11, headY + 3, 2, 2, '#9c2235');
-        px(ctx, ox + 11, headY + 6, 2, 2, '#4a121d');
-        px(ctx, ox + 11, headY + 6, 1, 1, '#ffccd5');
-        px(ctx, ox + 16, headY + 8, 1, 3, '#f2f5f9');
-        px(ctx, ox + 16, headY + 9, 1, 1, '#e63946');
+        px(ctx, ox + 22 + leanX, haoriTop - 2, 7, 4, '#131721');
+        px(ctx, ox + 21 + leanX, haoriTop + 1, 4, 14, '#1a202c');
       } else {
-        px(ctx, ox + 15, headY + 4, 7, 5, '#f6d2b6');
-        px(ctx, ox + 19, headY + 3, 2, 2, '#9c2235');
-        px(ctx, ox + 19, headY + 6, 2, 2, '#4a121d');
-        px(ctx, ox + 20, headY + 6, 1, 1, '#ffccd5');
-        px(ctx, ox + 15, headY + 8, 1, 3, '#f2f5f9');
-        px(ctx, ox + 15, headY + 9, 1, 1, '#e63946');
+        px(ctx, ox + 35 + leanX, haoriTop - 2, 7, 4, '#131721');
+        px(ctx, ox + 39 + leanX, haoriTop + 1, 4, 14, '#1a202c');
+      }
+
+      // Hands / Wrists
+      if (pose === 'guard' || pose === 'parry') {
+        px(ctx, ox + 25 + leanX, haoriTop + 5, 5, 4, '#f3cdb0');
+        px(ctx, ox + 34 + leanX, haoriTop + 5, 5, 4, '#f3cdb0');
+      } else if (dir === 'down') {
+        const armShift = pose === 'walk' ? (f === 1 ? -2 : f === 3 ? 2 : 0) : 0;
+        px(ctx, ox + 16 + leanX, haoriTop + 12 + armShift, 4, 4, '#f3cdb0');
+        px(ctx, ox + 44 + leanX, haoriTop + 12 - armShift, 4, 4, '#f3cdb0');
+      }
+
+      // --- HEAD: LAYERED BURGUNDY HAIR, FOREHEAD SCAR, EYES & HANAFUDA EARRINGS ---
+      const headY = 7 + bob + Math.floor(crouch * 0.7);
+      const hx = leanX;
+
+      // Deep dark-burgundy hair base volume
+      px(ctx, ox + 20 + hx, headY + 2, 24, 17, '#2c0d17');
+      px(ctx, ox + 18 + hx, headY + 5, 28, 12, '#2c0d17');
+      // Layered jagged hair spikes & ruby-burgundy top highlights
+      px(ctx, ox + 22 + hx, headY - 1, 6, 4, '#5e1a2d');
+      px(ctx, ox + 29 + hx, headY - 3, 8, 6, '#702036');
+      px(ctx, ox + 37 + hx, headY, 6, 4, '#5e1a2d');
+      px(ctx, ox + 17 + hx, headY + 4, 4, 6, '#4c1424');
+      px(ctx, ox + 43 + hx, headY + 4, 4, 6, '#4c1424');
+      px(ctx, ox + 24 + hx, headY + 2, 16, 3, '#4f1626');
+
+      if (dir === 'down') {
+        // Face with chin shading
+        px(ctx, ox + 22 + hx, headY + 8, 20, 11, '#f7d5b9');
+        px(ctx, ox + 24 + hx, headY + 18, 16, 2, '#e2b796');
+        // Iconic forehead scar (upper-left brow)
+        px(ctx, ox + 23 + hx, headY + 6, 5, 4, '#9c2235');
+        px(ctx, ox + 24 + hx, headY + 7, 3, 2, '#c73446');
+        // Expressive crimson-burgundy eyes + catchlights
+        if (pose === 'hurt') {
+          px(ctx, ox + 24 + hx, headY + 12, 4, 3, '#ffffff');
+          px(ctx, ox + 36 + hx, headY + 12, 4, 3, '#ffffff');
+          px(ctx, ox + 25 + hx, headY + 13, 2, 2, '#4a121d');
+          px(ctx, ox + 37 + hx, headY + 13, 2, 2, '#4a121d');
+        } else {
+          px(ctx, ox + 24 + hx, headY + 11, 5, 4, '#4a121d');
+          px(ctx, ox + 35 + hx, headY + 11, 5, 4, '#4a121d');
+          px(ctx, ox + 25 + hx, headY + 11, 2, 2, '#ffccd5');
+          px(ctx, ox + 36 + hx, headY + 11, 2, 2, '#ffccd5');
+          // Firm eyebrows
+          px(ctx, ox + 23 + hx, headY + 10, 6, 1, '#260a12');
+          px(ctx, ox + 35 + hx, headY + 10, 6, 1, '#260a12');
+        }
+        // Subtle nose & mouth
+        px(ctx, ox + 30 + hx, headY + 16, 4, 1, '#a06458');
+        // Fluttering Hanafuda Earrings (left & right!)
+        px(ctx, ox + 19 + hx + earringSway, headY + 15, 3, 7, '#f4f7fb');
+        px(ctx, ox + 20 + hx + earringSway, headY + 17, 2, 2, '#e63946');
+        px(ctx, ox + 19 + hx + earringSway, headY + 20, 3, 1, '#2b2f3a');
+        px(ctx, ox + 42 + hx + earringSway, headY + 15, 3, 7, '#f4f7fb');
+        px(ctx, ox + 42 + hx + earringSway, headY + 17, 2, 2, '#e63946');
+        px(ctx, ox + 42 + hx + earringSway, headY + 20, 3, 1, '#2b2f3a');
+      } else if (dir === 'up') {
+        // Back of head hair layers
+        px(ctx, ox + 20 + hx, headY + 5, 24, 14, '#290d16');
+        px(ctx, ox + 23 + hx, headY + 4, 18, 8, '#54192a');
+        px(ctx, ox + 26 + hx, headY + 11, 12, 5, '#3b121e');
+        px(ctx, ox + 18 + hx + earringSway, headY + 15, 3, 6, '#f4f7fb');
+        px(ctx, ox + 43 + hx + earringSway, headY + 15, 3, 6, '#f4f7fb');
+      } else if (dir === 'left') {
+        px(ctx, ox + 20 + hx, headY + 8, 14, 11, '#f7d5b9');
+        px(ctx, ox + 21 + hx, headY + 18, 11, 2, '#e2b796');
+        px(ctx, ox + 21 + hx, headY + 6, 4, 4, '#9c2235');
+        px(ctx, ox + 22 + hx, headY + 11, 4, 4, '#4a121d');
+        px(ctx, ox + 22 + hx, headY + 11, 2, 2, '#ffccd5');
+        px(ctx, ox + 21 + hx, headY + 10, 5, 1, '#260a12');
+        // Earring on visible side
+        px(ctx, ox + 32 + hx + earringSway, headY + 15, 3, 7, '#f4f7fb');
+        px(ctx, ox + 33 + hx + earringSway, headY + 17, 2, 2, '#e63946');
+      } else {
+        px(ctx, ox + 30 + hx, headY + 8, 14, 11, '#f7d5b9');
+        px(ctx, ox + 32 + hx, headY + 18, 11, 2, '#e2b796');
+        px(ctx, ox + 39 + hx, headY + 6, 4, 4, '#9c2235');
+        px(ctx, ox + 38 + hx, headY + 11, 4, 4, '#4a121d');
+        px(ctx, ox + 40 + hx, headY + 11, 2, 2, '#ffccd5');
+        px(ctx, ox + 38 + hx, headY + 10, 5, 1, '#260a12');
+        px(ctx, ox + 29 + hx + earringSway, headY + 15, 3, 7, '#f4f7fb');
+        px(ctx, ox + 29 + hx + earringSway, headY + 17, 2, 2, '#e63946');
+      }
+
+      // Subtle bright silver-gold parry gleam rim on parry pose
+      if (pose === 'parry') {
+        px(ctx, ox + haoriX, haoriTop, haoriW, 2, 'rgba(255, 240, 170, 0.85)');
       }
     }
 
-    return { source: canvas, frameWidth: 32, frameHeight: 32, frames, isCustom: false };
+    return {
+      source: canvas,
+      frameWidth: S,
+      frameHeight: S,
+      worldW: ENTITY_SPRITE_SIZE,
+      worldH: ENTITY_SPRITE_SIZE,
+      frames,
+      isCustom: false,
+    };
   }
 
   makeDemonSheet(kind) {
@@ -560,6 +760,48 @@ export class AssetManager {
       drawCluster(28, 18, 6, '#c4b5fd');
     }
     return { source: canvas, frameWidth: 64, frameHeight: 64, frames: 2, isCustom: false };
+  }
+
+  // Phase 2.2: Soft Translucent Cloud / Cloud-Shadow Parallax Sprites (replaces fast leaves on top layer!)
+  makeCloudSheet(mood) {
+    const fw = 160;
+    const fh = 80;
+    const frames = 3;
+    const { canvas, ctx } = createCanvas(fw * frames, fh);
+
+    const palettes = {
+      night: ['rgba(18, 26, 46, 0.28)', 'rgba(34, 48, 78, 0.22)', 'rgba(64, 84, 122, 0.14)'],
+      day:   ['rgba(218, 212, 200, 0.16)', 'rgba(245, 240, 228, 0.22)', 'rgba(255, 252, 244, 0.18)'],
+      rain:  ['rgba(38, 48, 64, 0.34)', 'rgba(58, 70, 90, 0.28)', 'rgba(84, 96, 118, 0.18)'],
+    };
+    const cols = palettes[mood] || palettes.night;
+
+    const puff = (cx, cy, rx, ry, col) => {
+      const grad = ctx.createRadialGradient(cx, cy - ry * 0.12, rx * 0.12, cx, cy, rx);
+      grad.addColorStop(0, col);
+      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(1, ry / rx);
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(0, 0, rx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+
+    for (let f = 0; f < frames; f++) {
+      const ox = f * fw;
+      // Soft wispy multi-puff cloud clusters (zero hard pixel edges!)
+      puff(ox + 56 + f * 4, 44, 48, 22, cols[0]);
+      puff(ox + 98 - f * 3, 42, 46, 20, cols[0]);
+      puff(ox + 76, 36, 44, 22, cols[1]);
+      puff(ox + 44, 48, 32, 14, cols[1]);
+      puff(ox + 114, 46, 34, 15, cols[1]);
+      puff(ox + 74 + f * 3, 30, 30, 14, cols[2]);
+    }
+
+    return { source: canvas, frameWidth: fw, frameHeight: fh, frames, isCustom: false };
   }
 
   makeSkillIcon(id) {
@@ -1397,10 +1639,10 @@ export class AssetManager {
       foliageBlob(ctx, 19, 24, 10, 9, greens[0], greens[1], greens[2], 30 + v);
       foliageBlob(ctx, 28, 22, 10, 9, greens[0], greens[1], greens[2], 40 + v);
       foliageBlob(ctx, 24, 14, 8, 7, greens[0], greens[1], greens[2], 50 + v);
-      this.props.set(`prop_0_${v}`, { canvas, worldW: 24, worldH: 34, footWorldY: 31 });
+      this.props.set(`prop_0_${v}`, { canvas, worldW: 48, worldH: 68, footWorldY: 62 });
     }
 
-    // --- 1: Medium Mountain Pine (3 variants, world 34x52 -> canvas 68x104) ---
+    // --- 1: Medium Mountain Pine (Phase 2.2: 2x scaled -> world 68x104) ---
     for (let v = 0; v < 3; v++) {
       const { canvas, ctx } = createCanvas(68, 104);
       const greens = [
@@ -1414,10 +1656,10 @@ export class AssetManager {
       foliageBlob(ctx, 34, 48, 20, 12, greens[0], greens[1], greens[2], 130 + v);
       foliageBlob(ctx, 34, 32, 15, 11, greens[0], greens[1], greens[2], 140 + v);
       foliageBlob(ctx, 34, 18, 9, 9, greens[0], greens[1], greens[2], 150 + v);
-      this.props.set(`prop_1_${v}`, { canvas, worldW: 34, worldH: 52, footWorldY: 49 });
+      this.props.set(`prop_1_${v}`, { canvas, worldW: 68, worldH: 104, footWorldY: 98 });
     }
 
-    // --- 2: Tall Ancient Cedar (3 variants, world 40x70 -> canvas 80x140) ---
+    // --- 2: Tall Ancient Cedar (Phase 2.2: 2x scaled -> world 80x140) ---
     for (let v = 0; v < 3; v++) {
       const { canvas, ctx } = createCanvas(80, 140);
       const greens = [
@@ -1433,10 +1675,10 @@ export class AssetManager {
       foliageBlob(ctx, 46, 50, 22, 13, greens[0], greens[1], greens[2], 240 + v);
       foliageBlob(ctx, 40, 34, 18, 13, greens[0], greens[1], greens[2], 250 + v);
       foliageBlob(ctx, 40, 18, 11, 10, greens[0], greens[1], greens[2], 260 + v);
-      this.props.set(`prop_2_${v}`, { canvas, worldW: 40, worldH: 70, footWorldY: 66 });
+      this.props.set(`prop_2_${v}`, { canvas, worldW: 80, worldH: 140, footWorldY: 132 });
     }
 
-    // --- 3: Wide Gnarled Oak (3 variants, world 52x54 -> canvas 104x108) ---
+    // --- 3: Wide Gnarled Oak (Phase 2.2: 2x scaled -> world 104x108) ---
     for (let v = 0; v < 3; v++) {
       const { canvas, ctx } = createCanvas(104, 108);
       const greens = [
@@ -1453,10 +1695,10 @@ export class AssetManager {
       foliageBlob(ctx, 52, 34, 28, 19, greens[0], greens[1], greens[2], 340 + v);
       foliageBlob(ctx, 42, 22, 18, 13, greens[0], greens[1], greens[2], 350 + v);
       foliageBlob(ctx, 64, 24, 16, 12, greens[0], greens[1], greens[2], 360 + v);
-      this.props.set(`prop_3_${v}`, { canvas, worldW: 52, worldH: 54, footWorldY: 50 });
+      this.props.set(`prop_3_${v}`, { canvas, worldW: 104, worldH: 108, footWorldY: 100 });
     }
 
-    // --- 4: Mount Fujikasane Wisteria Tree (3 variants, world 48x60 -> canvas 96x120) ---
+    // --- 4: Mount Fujikasane Wisteria Tree (Phase 2.2: 2x scaled -> world 96x120) ---
     for (let v = 0; v < 3; v++) {
       const { canvas, ctx } = createCanvas(96, 120);
       drawTrunk(ctx, 48, 112, 50, 7.5, '#1e161a', '#34262c', '#4e3b43', 410 + v);
@@ -1479,7 +1721,7 @@ export class AssetManager {
           ctx.fillRect(cx - w * 0.5, top + dy, w, 2);
         }
       }
-      this.props.set(`prop_4_${v}`, { canvas, worldW: 48, worldH: 60, footWorldY: 56 });
+      this.props.set(`prop_4_${v}`, { canvas, worldW: 96, worldH: 120, footWorldY: 112 });
     }
 
     // --- 5: Dense Tangled Bush (3 variants, world 22x18 -> canvas 44x36) ---
