@@ -514,56 +514,151 @@ export class AssetManager {
       const ox = f * 32;
       const bob = f === 1 || f === 3 ? -1 : 0;
       const step = f === 1 ? -1 : f === 3 ? 1 : 0;
+      const armSwing = f === 1 ? -2 : f === 3 ? 2 : 0;
 
       if (kind === 'normal') {
-        px(ctx, ox + 10, 28, 12, 3, 'rgba(6, 5, 14, 0.58)');
-        px(ctx, ox + 12, 24 + step, 3, 5, '#8c839e');
-        px(ctx, ox + 17, 24 - step, 3, 5, '#8c839e');
-        px(ctx, ox + 9, 15 + bob, 14, 10, '#2a223b');
-        px(ctx, ox + 11, 16 + bob, 10, 7, '#3b2e52');
-        px(ctx, ox + 6, 16 + bob + step, 3, 7, '#a79db8');
-        px(ctx, ox + 23, 16 + bob - step, 3, 7, '#a79db8');
-        px(ctx, ox + 6, 22 + bob + step, 2, 2, '#ff3355');
-        px(ctx, ox + 24, 22 + bob - step, 2, 2, '#ff3355');
-        px(ctx, ox + 10, 7 + bob, 12, 9, '#b8aec9');
-        px(ctx, ox + 9, 5 + bob, 14, 5, '#1b1429');
+        // Detailed Standard Forest Demon: hunched predator silhouette, ragged kimono, veins & blood-tipped claws
+        px(ctx, ox + 9, 28, 14, 3, 'rgba(6, 5, 14, 0.58)');
+        // Striding clawed legs with dark outline
+        px(ctx, ox + 10, 23 + step, 5, 6, '#171124');
+        px(ctx, ox + 11, 24 + step, 3, 5, '#8a7ea3');
+        px(ctx, ox + 11, 28 + step, 3, 1, '#584e70');
+        px(ctx, ox + 17, 23 - step, 5, 6, '#171124');
+        px(ctx, ox + 18, 24 - step, 3, 5, '#8a7ea3');
+        px(ctx, ox + 18, 28 - step, 3, 1, '#584e70');
+
+        // Ragged torn dark violet kimono & frayed hem
+        px(ctx, ox + 8, 14 + bob, 16, 11, '#140f21');
+        px(ctx, ox + 9, 15 + bob, 14, 9, '#2b2040');
+        px(ctx, ox + 11, 16 + bob, 10, 7, '#3f305c');
+        px(ctx, ox + 13, 16 + bob, 6, 4, '#9a8eb3'); // exposed gaunt pale chest
+        px(ctx, ox + 14, 17 + bob, 4, 1, '#75688f'); // rib shadow
+        px(ctx, ox + 14, 19 + bob, 4, 1, '#75688f');
+        px(ctx, ox + 10, 21 + bob, 12, 2, '#5c1a30'); // tattered crimson obi sash
+        px(ctx, ox + 9, 23 + bob, 3, 2, '#241a36');
+        px(ctx, ox + 20, 23 + bob, 3, 2, '#241a36');
+
+        // Hunched sinewy arms + crimson-stained claws
+        px(ctx, ox + 5, 15 + bob + armSwing, 4, 8, '#171124');
+        px(ctx, ox + 6, 16 + bob + armSwing, 3, 6, '#a99dc0');
+        px(ctx, ox + 6, 21 + bob + armSwing, 1, 3, '#e62e4d');
+        px(ctx, ox + 8, 21 + bob + armSwing, 1, 2, '#c91f3d');
+        px(ctx, ox + 23, 15 + bob - armSwing, 4, 8, '#171124');
+        px(ctx, ox + 23, 16 + bob - armSwing, 3, 6, '#a99dc0');
+        px(ctx, ox + 23, 21 + bob - armSwing, 1, 2, '#c91f3d');
+        px(ctx, ox + 25, 21 + bob - armSwing, 1, 3, '#e62e4d');
+
+        // Sculpted pale head, wild shaggy hair, glowing eyes & fanged snarl
+        px(ctx, ox + 9, 6 + bob, 14, 10, '#140f21');
+        px(ctx, ox + 10, 7 + bob, 12, 8, '#c2b8d6');
+        px(ctx, ox + 11, 8 + bob, 10, 6, '#d4cce6');
+        px(ctx, ox + 8, 4 + bob, 16, 5, '#1a122b');
+        px(ctx, ox + 10, 3 + bob, 4, 3, '#2c1f47');
+        px(ctx, ox + 16, 3 + bob, 5, 3, '#24193b');
+        px(ctx, ox + 9, 8 + bob, 2, 4, '#1a122b');
+        px(ctx, ox + 21, 8 + bob, 2, 4, '#1a122b');
+        // Brow shadow + crimson eyes + teeth
+        px(ctx, ox + 11, 10 + bob, 4, 1, '#584c70');
+        px(ctx, ox + 17, 10 + bob, 4, 1, '#584c70');
         px(ctx, ox + 12, 11 + bob, 2, 2, '#ff2442');
         px(ctx, ox + 18, 11 + bob, 2, 2, '#ff2442');
-        px(ctx, ox + 13, 14 + bob, 6, 1, '#2c0b16');
+        px(ctx, ox + 13, 14 + bob, 6, 2, '#2b0914');
+        px(ctx, ox + 14, 14 + bob, 1, 1, '#f4eef7');
+        px(ctx, ox + 17, 14 + bob, 1, 1, '#f4eef7');
       } else if (kind === 'swift') {
-        px(ctx, ox + 8, 28, 16, 3, 'rgba(12, 4, 10, 0.58)');
-        px(ctx, ox + 10, 23 + step, 3, 6, '#7a2538');
-        px(ctx, ox + 19, 23 - step, 3, 6, '#7a2538');
-        px(ctx, ox + 9, 15 + bob, 14, 9, '#4f1727');
-        px(ctx, ox + 11, 16 + bob, 10, 6, '#872941');
-        px(ctx, ox + 4, 15 + bob, 5, 4, '#c4455d');
-        px(ctx, ox + 23, 15 + bob, 5, 4, '#c4455d');
-        px(ctx, ox + 3, 18 + bob, 2, 3, '#fff0f3');
-        px(ctx, ox + 27, 18 + bob, 2, 3, '#fff0f3');
-        px(ctx, ox + 8, 7 + bob, 16, 9, '#8c162c');
-        px(ctx, ox + 10, 9 + bob, 12, 7, '#d6b4b8');
+        // Detailed Swift Demon: crouched crimson assassin, fluttering tattered scarf, elongated scythe claws
+        px(ctx, ox + 7, 28, 18, 3, 'rgba(12, 4, 10, 0.58)');
+        // Digitigrade fast legs
+        px(ctx, ox + 9, 22 + step, 4, 7, '#1d070e');
+        px(ctx, ox + 10, 23 + step, 3, 5, '#8c2940');
+        px(ctx, ox + 19, 22 - step, 4, 7, '#1d070e');
+        px(ctx, ox + 19, 23 - step, 3, 5, '#8c2940');
+
+        // Fluttering torn crimson waist sash / scarf
+        const scarfSway = f === 0 ? 0 : f === 1 ? 1 : f === 2 ? 2 : 1;
+        px(ctx, ox + 22, 16 + bob + scarfSway, 5, 3, '#6e1427');
+        px(ctx, ox + 25, 17 + bob + scarfSway, 4, 2, '#a31f39');
+
+        // Lean crouched torso & shoulder markings
+        px(ctx, ox + 8, 14 + bob, 16, 10, '#1d070e');
+        px(ctx, ox + 9, 15 + bob, 14, 8, '#541628');
+        px(ctx, ox + 11, 16 + bob, 10, 6, '#8f2943');
+        px(ctx, ox + 13, 17 + bob, 6, 4, '#c2576b');
+        px(ctx, ox + 15, 16 + bob, 2, 6, '#2b0a14'); // dark spine/chest stripe
+
+        // Elongated sinewy forearms + razor bone-white scythe claws
+        px(ctx, ox + 3, 14 + bob + armSwing, 6, 5, '#1d070e');
+        px(ctx, ox + 4, 15 + bob + armSwing, 5, 3, '#c74860');
+        px(ctx, ox + 2, 18 + bob + armSwing, 2, 4, '#fff2f5');
+        px(ctx, ox + 4, 19 + bob + armSwing, 1, 3, '#ffd6de');
+        px(ctx, ox + 23, 14 + bob - armSwing, 6, 5, '#1d070e');
+        px(ctx, ox + 23, 15 + bob - armSwing, 5, 3, '#c74860');
+        px(ctx, ox + 28, 18 + bob - armSwing, 2, 4, '#fff2f5');
+        px(ctx, ox + 27, 19 + bob - armSwing, 1, 3, '#ffd6de');
+
+        // Sharp wild spiked crimson hair, pale feral mask face, slit amber eyes
+        px(ctx, ox + 7, 6 + bob, 18, 10, '#1d070e');
+        px(ctx, ox + 8, 7 + bob, 16, 8, '#8a142b');
+        px(ctx, ox + 6, 4 + bob, 4, 4, '#a61c36');
+        px(ctx, ox + 12, 3 + bob, 8, 4, '#6e1023');
+        px(ctx, ox + 22, 4 + bob, 4, 4, '#a61c36');
+        px(ctx, ox + 10, 9 + bob, 12, 7, '#dfc0c4');
+        px(ctx, ox + 11, 10 + bob, 10, 5, '#eed6d9');
         px(ctx, ox + 11, 11 + bob, 3, 2, '#ffb703');
         px(ctx, ox + 18, 11 + bob, 3, 2, '#ffb703');
-        px(ctx, ox + 12, 11 + bob, 1, 2, '#c1121f');
-        px(ctx, ox + 19, 11 + bob, 1, 2, '#c1121f');
+        px(ctx, ox + 12, 11 + bob, 1, 2, '#b80f20');
+        px(ctx, ox + 19, 11 + bob, 1, 2, '#b80f20');
+        px(ctx, ox + 13, 14 + bob, 6, 1, '#3d0b16');
       } else {
-        px(ctx, ox + 6, 28, 20, 3, 'rgba(6, 6, 16, 0.65)');
-        px(ctx, ox + 9, 23 + step, 5, 6, '#393259');
-        px(ctx, ox + 18, 23 - step, 5, 6, '#393259');
-        px(ctx, ox + 5, 11 + bob, 22, 13, '#4c4073');
-        px(ctx, ox + 7, 12 + bob, 18, 9, '#625294');
-        px(ctx, ox + 11, 14 + bob, 2, 5, '#e63956');
-        px(ctx, ox + 19, 14 + bob, 2, 5, '#e63956');
-        px(ctx, ox + 13, 16 + bob, 6, 2, '#e63956');
-        px(ctx, ox + 2, 15 + bob + step, 4, 8, '#3f3563');
-        px(ctx, ox + 26, 15 + bob - step, 4, 8, '#3f3563');
-        px(ctx, ox + 10, 4 + bob, 12, 9, '#5d4e8c');
-        px(ctx, ox + 7, 1 + bob, 3, 5, '#f2e8cf');
-        px(ctx, ox + 22, 1 + bob, 3, 5, '#f2e8cf');
-        px(ctx, ox + 12, 7 + bob, 3, 2, '#ff2a55');
-        px(ctx, ox + 17, 7 + bob, 3, 2, '#ff2a55');
-        px(ctx, ox + 12, 11 + bob, 2, 2, '#eee4cf');
-        px(ctx, ox + 18, 11 + bob, 2, 2, '#eee4cf');
+        // Detailed Brute Oni Demon: massive muscular shoulders, bone horns, crimson war veins, wrist shackles & tusks
+        px(ctx, ox + 5, 28, 22, 3, 'rgba(6, 6, 16, 0.68)');
+        // Thick stomping pillar legs
+        px(ctx, ox + 8, 22 + step, 6, 7, '#161229');
+        px(ctx, ox + 9, 23 + step, 4, 6, '#43386b');
+        px(ctx, ox + 18, 22 - step, 6, 7, '#161229');
+        px(ctx, ox + 19, 23 - step, 4, 6, '#43386b');
+
+        // Hulking muscular torso with layered pec/ab shading & crimson demon sigil markings
+        px(ctx, ox + 4, 10 + bob, 24, 14, '#161229');
+        px(ctx, ox + 5, 11 + bob, 22, 12, '#4e4178');
+        px(ctx, ox + 7, 12 + bob, 18, 9, '#68579e');
+        px(ctx, ox + 8, 13 + bob, 7, 4, '#7d6ab8'); // left pectoral highlight
+        px(ctx, ox + 17, 13 + bob, 7, 4, '#7d6ab8'); // right pectoral highlight
+        px(ctx, ox + 15, 12 + bob, 2, 9, '#392f59'); // sternum crease
+        px(ctx, ox + 10, 14 + bob, 2, 5, '#e63956'); // crimson vein markings
+        px(ctx, ox + 20, 14 + bob, 2, 5, '#e63956');
+        px(ctx, ox + 12, 17 + bob, 8, 2, '#d62845');
+        px(ctx, ox + 8, 21 + bob, 16, 2, '#2a2245'); // heavy belt
+
+        // Massive biceps, iron wrist shackles & heavy clawed fists
+        px(ctx, ox + 1, 13 + bob + step, 5, 11, '#161229');
+        px(ctx, ox + 2, 14 + bob + step, 3, 9, '#574885');
+        px(ctx, ox + 2, 20 + bob + step, 3, 2, '#9aa5b5'); // iron shackle
+        px(ctx, ox + 2, 23 + bob + step, 3, 2, '#e8dfd0'); // knuckle claws
+        px(ctx, ox + 26, 13 + bob - step, 5, 11, '#161229');
+        px(ctx, ox + 27, 14 + bob - step, 3, 9, '#574885');
+        px(ctx, ox + 27, 20 + bob - step, 3, 2, '#9aa5b5');
+        px(ctx, ox + 27, 23 + bob - step, 3, 2, '#e8dfd0');
+
+        // Horned oni head, heavy brow ridge, burning eyes & jagged underbite tusks
+        px(ctx, ox + 9, 3 + bob, 14, 10, '#161229');
+        px(ctx, ox + 10, 4 + bob, 12, 9, '#625294');
+        px(ctx, ox + 11, 5 + bob, 10, 7, '#7563ad');
+        // Curved ivory oni horns
+        px(ctx, ox + 6, 0 + bob, 4, 6, '#161229');
+        px(ctx, ox + 7, 1 + bob, 3, 4, '#f2e8cf');
+        px(ctx, ox + 8, 4 + bob, 2, 2, '#c9b896');
+        px(ctx, ox + 22, 0 + bob, 4, 6, '#161229');
+        px(ctx, ox + 22, 1 + bob, 3, 4, '#f2e8cf');
+        px(ctx, ox + 22, 4 + bob, 2, 2, '#c9b896');
+        // Glowing red eyes & heavy jaw tusks
+        px(ctx, ox + 11, 7 + bob, 4, 2, '#ff2a55');
+        px(ctx, ox + 17, 7 + bob, 4, 2, '#ff2a55');
+        px(ctx, ox + 12, 7 + bob, 1, 1, '#ffd6e0');
+        px(ctx, ox + 18, 7 + bob, 1, 1, '#ffd6e0');
+        px(ctx, ox + 11, 11 + bob, 10, 2, '#1f0b14');
+        px(ctx, ox + 12, 10 + bob, 2, 3, '#f5ebd6');
+        px(ctx, ox + 18, 10 + bob, 2, 3, '#f5ebd6');
       }
     }
 
@@ -870,7 +965,7 @@ export class AssetManager {
     return { source: canvas, frameWidth: 24, frameHeight: 24, frames: 1, isCustom: false };
   }
 
-  // Boss: Teoni / Hand Demon (48x48 x 4 frames) — hulking grotesque mass of writhing pale-green arms
+  // Boss: Teoni / Hand Demon (48x48 x 4 frames) — richly sculpted grotesque mass of writhing pale-jade arms & clutching hands
   makeTeoniSheet() {
     const frames = 4;
     const { canvas, ctx } = createCanvas(48 * frames, 48);
@@ -878,51 +973,114 @@ export class AssetManager {
     for (let f = 0; f < frames; f++) {
       const ox = f * 48;
       const bob = f === 1 || f === 3 ? -1 : 0;
-      const armShift = f === 1 ? -2 : f === 3 ? 2 : 0;
+      const armA = f === 1 ? -2 : f === 3 ? 2 : 0;
+      const armB = f === 1 ? 2 : f === 3 ? -2 : 0;
+      const legStep = f === 1 ? -1 : f === 3 ? 1 : 0;
 
       // Wide hulking ground shadow
-      px(ctx, ox + 8, 41, 32, 5, 'rgba(6, 8, 12, 0.65)');
+      px(ctx, ox + 7, 42, 34, 5, 'rgba(6, 8, 12, 0.68)');
 
-      // Thick mossy-jade lower limbs
-      px(ctx, ox + 13, 35 + bob, 8, 8, '#3d5948');
-      px(ctx, ox + 27, 35 + bob, 8, 8, '#3d5948');
-      px(ctx, ox + 12, 40 + bob, 9, 3, '#26382d');
-      px(ctx, ox + 27, 40 + bob, 9, 3, '#26382d');
+      // Heavy anatomical mossy-jade legs + dark outlines + clawed feet
+      px(ctx, ox + 11, 34 + bob + legStep, 10, 10, '#18241d');
+      px(ctx, ox + 12, 35 + bob + legStep, 8, 8, '#3c5947');
+      px(ctx, ox + 13, 35 + bob + legStep, 5, 5, '#527860');
+      px(ctx, ox + 11, 41 + bob + legStep, 9, 3, '#25382c');
+      px(ctx, ox + 11, 43 + bob + legStep, 2, 1, '#d8d2be');
+      px(ctx, ox + 15, 43 + bob + legStep, 2, 1, '#d8d2be');
 
-      // Massive grotesque torso covered in intertwined arms
-      px(ctx, ox + 10, 14 + bob, 28, 24, '#5a7d65');
-      px(ctx, ox + 8, 18 + bob, 32, 17, '#4c6e57');
-      px(ctx, ox + 12, 16 + bob, 24, 18, '#6e9479');
+      px(ctx, ox + 27, 34 + bob - legStep, 10, 10, '#18241d');
+      px(ctx, ox + 28, 35 + bob - legStep, 8, 8, '#3c5947');
+      px(ctx, ox + 30, 35 + bob - legStep, 5, 5, '#527860');
+      px(ctx, ox + 28, 41 + bob - legStep, 9, 3, '#25382c');
+      px(ctx, ox + 31, 43 + bob - legStep, 2, 1, '#d8d2be');
+      px(ctx, ox + 35, 43 + bob - legStep, 2, 1, '#d8d2be');
 
-      // Writhing outer grasping arms (left & right clusters)
-      px(ctx, ox + 3, 14 + bob + armShift, 8, 5, '#7ba386');
-      px(ctx, ox + 2, 22 + bob - armShift, 9, 5, '#688f73');
-      px(ctx, ox + 4, 29 + bob + armShift, 8, 4, '#54755e');
-      px(ctx, ox + 37, 14 + bob - armShift, 8, 5, '#7ba386');
-      px(ctx, ox + 37, 22 + bob + armShift, 9, 5, '#688f73');
-      px(ctx, ox + 36, 29 + bob - armShift, 8, 4, '#54755e');
+      // Hulking dark silhouette core + layered intertwined muscular arm-mass torso
+      px(ctx, ox + 8, 12 + bob, 32, 26, '#18241d');
+      px(ctx, ox + 9, 13 + bob, 30, 24, '#476953');
+      px(ctx, ox + 11, 14 + bob, 26, 21, '#60876d');
+      px(ctx, ox + 13, 16 + bob, 22, 16, '#76a183');
 
-      // Clawed hands / fingers gripping shoulders & crown
-      px(ctx, ox + 11, 8 + bob, 7, 8, '#8ab395');
-      px(ctx, ox + 30, 8 + bob, 7, 8, '#8ab395');
-      px(ctx, ox + 16, 6 + bob, 16, 10, '#6e9479');
-      // Dark creases between intertwined arms
-      px(ctx, ox + 13, 20 + bob, 22, 2, '#2d4235');
-      px(ctx, ox + 15, 27 + bob, 18, 2, '#2d4235');
-      px(ctx, ox + 23, 14 + bob, 2, 20, '#2d4235');
+      // Deep coiled anatomical creases & sinew highlights between wrapped torso arms
+      px(ctx, ox + 11, 19 + bob, 26, 2, '#22362a');
+      px(ctx, ox + 12, 25 + bob, 24, 2, '#22362a');
+      px(ctx, ox + 14, 31 + bob, 20, 2, '#22362a');
+      px(ctx, ox + 22, 14 + bob, 3, 21, '#263b2f');
+      px(ctx, ox + 13, 17 + bob, 8, 2, '#8db899');
+      px(ctx, ox + 27, 22 + bob, 8, 2, '#8db899');
+      px(ctx, ox + 14, 28 + bob, 8, 2, '#82ad8f');
 
-      // Face peeking between clutching palms (pale greenish-grey + burning amber-red eyes)
-      px(ctx, ox + 18, 11 + bob, 12, 9, '#93b59c');
-      px(ctx, ox + 17, 13 + bob, 3, 6, '#587862'); // clutching fingers left
-      px(ctx, ox + 28, 13 + bob, 3, 6, '#587862'); // clutching fingers right
-      // Glowing slit eyes & snarling teeth
-      px(ctx, ox + 20, 14 + bob, 3, 2, '#ff2e4c');
-      px(ctx, ox + 25, 14 + bob, 3, 2, '#ff2e4c');
-      px(ctx, ox + 21, 14 + bob, 1, 1, '#ffd166');
-      px(ctx, ox + 26, 14 + bob, 1, 1, '#ffd166');
-      px(ctx, ox + 20, 18 + bob, 8, 2, '#1f1014');
-      px(ctx, ox + 21, 18 + bob, 2, 1, '#eee4cf');
-      px(ctx, ox + 25, 18 + bob, 2, 1, '#eee4cf');
+      // 8 Writhing Outer Arms & Articulated Clawed Hands (4 left, 4 right, animated per frame!)
+      // Upper-left crown arm
+      px(ctx, ox + 4, 7 + bob + armA, 10, 6, '#18241d');
+      px(ctx, ox + 5, 8 + bob + armA, 8, 4, '#87b093');
+      px(ctx, ox + 3, 6 + bob + armA, 3, 3, '#9bc4a7');
+      px(ctx, ox + 2, 5 + bob + armA, 2, 2, '#e6dec8'); // curved talon
+      // Mid-left grasping arm
+      px(ctx, ox + 1, 16 + bob + armB, 10, 6, '#18241d');
+      px(ctx, ox + 2, 17 + bob + armB, 9, 4, '#739c7f');
+      px(ctx, ox + 1, 17 + bob + armB, 2, 1, '#e6dec8');
+      px(ctx, ox + 0, 19 + bob + armB, 2, 2, '#e6dec8');
+      // Lower-left coiled arm
+      px(ctx, ox + 2, 24 + bob + armA, 9, 5, '#18241d');
+      px(ctx, ox + 3, 25 + bob + armA, 8, 3, '#5d8268');
+      px(ctx, ox + 2, 27 + bob + armA, 2, 2, '#d8d0ba');
+      // Hip-left clutching arm
+      px(ctx, ox + 5, 31 + bob + armB, 7, 4, '#476953');
+      px(ctx, ox + 4, 33 + bob + armB, 2, 2, '#cfc7b0');
+
+      // Upper-right crown arm
+      px(ctx, ox + 34, 7 + bob + armB, 10, 6, '#18241d');
+      px(ctx, ox + 35, 8 + bob + armB, 8, 4, '#87b093');
+      px(ctx, ox + 42, 6 + bob + armB, 3, 3, '#9bc4a7');
+      px(ctx, ox + 44, 5 + bob + armB, 2, 2, '#e6dec8');
+      // Mid-right grasping arm
+      px(ctx, ox + 37, 16 + bob + armA, 10, 6, '#18241d');
+      px(ctx, ox + 37, 17 + bob + armA, 9, 4, '#739c7f');
+      px(ctx, ox + 45, 17 + bob + armA, 2, 1, '#e6dec8');
+      px(ctx, ox + 46, 19 + bob + armA, 2, 2, '#e6dec8');
+      // Lower-right coiled arm
+      px(ctx, ox + 37, 24 + bob + armB, 9, 5, '#18241d');
+      px(ctx, ox + 37, 25 + bob + armB, 8, 3, '#5d8268');
+      px(ctx, ox + 44, 27 + bob + armB, 2, 2, '#d8d0ba');
+      // Hip-right clutching arm
+      px(ctx, ox + 36, 31 + bob + armA, 7, 4, '#476953');
+      px(ctx, ox + 42, 33 + bob + armA, 2, 2, '#cfc7b0');
+
+      // Crown of interlaced arms framing shoulders & nape
+      px(ctx, ox + 10, 5 + bob, 28, 9, '#18241d');
+      px(ctx, ox + 11, 6 + bob, 8, 7, '#8ab396');
+      px(ctx, ox + 29, 6 + bob, 8, 7, '#8ab396');
+      px(ctx, ox + 17, 4 + bob, 14, 7, '#759e81');
+      px(ctx, ox + 19, 5 + bob, 10, 2, '#9ac2a6'); // crown knuckles
+      px(ctx, ox + 15, 7 + bob, 2, 4, '#2a4032');
+      px(ctx, ox + 31, 7 + bob, 2, 4, '#2a4032');
+
+      // Haunting pale face peeking strictly between twin clutching hands
+      px(ctx, ox + 17, 10 + bob, 14, 11, '#18241d');
+      px(ctx, ox + 18, 11 + bob, 12, 9, '#a6c4ad');
+      px(ctx, ox + 19, 12 + bob, 10, 7, '#b9d4bf');
+      // Clutching articulated fingers framing both cheeks
+      px(ctx, ox + 16, 12 + bob, 3, 7, '#4c6e57');
+      px(ctx, ox + 17, 13 + bob, 2, 1, '#84ad90');
+      px(ctx, ox + 17, 15 + bob, 2, 1, '#84ad90');
+      px(ctx, ox + 17, 17 + bob, 2, 1, '#84ad90');
+      px(ctx, ox + 29, 12 + bob, 3, 7, '#4c6e57');
+      px(ctx, ox + 29, 13 + bob, 2, 1, '#84ad90');
+      px(ctx, ox + 29, 15 + bob, 2, 1, '#84ad90');
+      px(ctx, ox + 29, 17 + bob, 2, 1, '#84ad90');
+
+      // Glowing crimson-gold slit eyes, dark brow crease & snarling fangs
+      px(ctx, ox + 19, 13 + bob, 4, 1, '#314738');
+      px(ctx, ox + 25, 13 + bob, 4, 1, '#314738');
+      px(ctx, ox + 20, 14 + bob, 3, 2, '#ff2244');
+      px(ctx, ox + 25, 14 + bob, 3, 2, '#ff2244');
+      px(ctx, ox + 21, 14 + bob, 1, 1, '#ffe066');
+      px(ctx, ox + 26, 14 + bob, 1, 1, '#ffe066');
+      px(ctx, ox + 20, 18 + bob, 8, 2, '#240b12');
+      px(ctx, ox + 21, 18 + bob, 1, 1, '#f4ebd6');
+      px(ctx, ox + 23, 18 + bob, 2, 1, '#f4ebd6');
+      px(ctx, ox + 26, 18 + bob, 1, 1, '#f4ebd6');
     }
 
     return { source: canvas, frameWidth: 48, frameHeight: 48, frames, isCustom: false };

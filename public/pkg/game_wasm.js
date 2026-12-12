@@ -552,6 +552,9 @@ export class GameEngine {
     start_stage(_stage_id, keep_saved_pos) {
         wasm.gameengine_start_stage(this.__wbg_ptr, _stage_id, keep_saved_pos);
     }
+    start_teoni_phase2_transform() {
+        wasm.gameengine_start_teoni_phase2_transform(this.__wbg_ptr);
+    }
     /**
      * @param {boolean} keep_saved_pos
      */

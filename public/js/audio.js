@@ -71,6 +71,8 @@ const LEGACY_TO_CANONICAL = {
   ui_equip: 'ui_click',
   water_skill: 'water_skill_cast',
   hinokami_roar: 'flame_skill_cast',
+  stealth_snap: 'stealth_thread_snap',
+  posture_break: 'posture_break_enemy',
 };
 
 const AMBIENCE_CHANNEL_IDS = [
@@ -101,6 +103,10 @@ export class SoundEngine {
     this.sfxBus = null;
     this.ambienceBus = null;
     this.bgmBus = null;
+    this.voBus = null;
+    this.activeDialogueVo = null;
+    this.voPlaySeq = 0;
+    this.dialogueVoPaths = new Set();
 
     this.muted = false;
     this.masterVolume = 0.75;
@@ -217,6 +223,11 @@ export class SoundEngine {
     if (this.bgmInitialized) {
       this.refreshCustomBgmBuffers();
     }
+    for (const path of this.dialogueVoPaths) {
+      if (!priorityPaths.has(path)) {
+        priorityPaths.set(path, false);
+      }
+    }
     for (const meta of this.legacyMeta.values()) {
       if (meta && meta.path) priorityPaths.set(meta.path, false);
     }
@@ -302,32 +313,43 @@ export class SoundEngine {
 
       this.master = this.ctx.createGain();
       this.master.gain.value = this.effectiveMasterGain();
+      this.master.connect(this.ctx.destination);
 
-      // Safety DynamicsCompressorNode prevents harsh clipping when boosting quiet clips up to 300% (3.0x)
-      if (this.ctx.createDynamicsCompressor) {
-        this.compressor = this.ctx.createDynamicsCompressor();
-        this.compressor.threshold.value = -8;
-        this.compressor.knee.value = 18;
-        this.compressor.ratio.value = 6;
-        this.compressor.attack.value = 0.003;
-        this.compressor.release.value = 0.16;
-        this.master.connect(this.compressor);
-        this.compressor.connect(this.ctx.destination);
-      } else {
-        this.master.connect(this.ctx.destination);
-      }
+      // Completely independent per-bus safety compressors so loud SFX (e.g. Teoni roar/groan)
+      // NEVER pump, duck, or interrupt BGM or spatial ambience!
+      const makeBusLimiter = (threshold, knee, ratio, attack, release) => {
+        if (!this.ctx.createDynamicsCompressor) return null;
+        const c = this.ctx.createDynamicsCompressor();
+        c.threshold.value = threshold;
+        c.knee.value = knee;
+        c.ratio.value = ratio;
+        c.attack.value = attack;
+        c.release.value = release;
+        c.connect(this.master);
+        return c;
+      };
+
+      this.sfxCompressor = makeBusLimiter(-8, 18, 6, 0.003, 0.16);
+      this.ambienceCompressor = makeBusLimiter(-10, 16, 3, 0.01, 0.22);
+      this.bgmCompressor = makeBusLimiter(-6, 14, 2.5, 0.01, 0.25);
+      // Keep alias `this.compressor` pointing to sfxCompressor for diagnostics/unit tests
+      this.compressor = this.sfxCompressor;
 
       this.sfxBus = this.ctx.createGain();
       this.sfxBus.gain.value = this.effectiveSfxGain();
-      this.sfxBus.connect(this.master);
+      this.sfxBus.connect(this.sfxCompressor || this.master);
 
       this.ambienceBus = this.ctx.createGain();
       this.ambienceBus.gain.value = 0.0001;
-      this.ambienceBus.connect(this.master);
+      this.ambienceBus.connect(this.ambienceCompressor || this.master);
 
       this.bgmBus = this.ctx.createGain();
       this.bgmBus.gain.value = 0.0001;
-      this.bgmBus.connect(this.master);
+      this.bgmBus.connect(this.bgmCompressor || this.master);
+
+      this.voBus = this.ctx.createGain();
+      this.voBus.gain.value = 1.0;
+      this.voBus.connect(this.master);
 
       this.noiseBuffer = this.createNoiseBuffer(2.0);
       this.preloadManifestBuffers();
@@ -1296,6 +1318,14 @@ export class SoundEngine {
       const targetWeight = targetTrack === slot.id ? 1.0 : 0.0;
       if (targetWeight > 0.0 && slot.sources.length === 0) {
         this.startBgmSlotSource(slot);
+      } else if (
+        targetWeight > 0.0 &&
+        !hardPause &&
+        slot.mediaEl &&
+        slot.mediaEl.paused &&
+        slot.mediaEl.readyState >= 2
+      ) {
+        slot.mediaEl.play().catch(() => {});
       }
 
       slot.gainSmooth += (targetWeight - slot.gainSmooth) * fadeAlpha;
@@ -1612,6 +1642,131 @@ export class SoundEngine {
     return true;
   }
 
+  // ===========================================================================
+  // DIALOGUE VOICE-OVER (VO) CHANNEL WITH SMOOTH ~150ms SKIP / ADVANCE FADE-OUT
+  // ===========================================================================
+
+  registerDialogueVoFiles(dialogueDoc) {
+    if (!dialogueDoc || !Array.isArray(dialogueDoc.lines)) return;
+    for (const line of dialogueDoc.lines) {
+      const f = line?.vo?.file;
+      if (f && typeof f === 'string') {
+        this.dialogueVoPaths.add(f);
+        if (this.ctx && !this.bufferCache.has(f)) {
+          this.loadAudioBuffer(f, { allowStream: false }).catch(() => {});
+        }
+      }
+    }
+  }
+
+  stopDialogueVo(fadeMs = 150) {
+    this.voPlaySeq += 1;
+    const active = this.activeDialogueVo;
+    if (!active) return;
+    this.activeDialogueVo = null;
+
+    if (active.endTimer) {
+      clearTimeout(active.endTimer);
+    }
+
+    const { src, gainNode } = active;
+    if (!this.ctx || !gainNode) {
+      try {
+        src?.stop();
+        src?.disconnect();
+      } catch {
+        // Ignore already stopped source
+      }
+      return;
+    }
+
+    const fadeSec = clamp((Number(fadeMs) || 150) / 1000, 0.02, 0.50);
+    const now = this.ctx.currentTime;
+    try {
+      const curGain = Math.max(0.0001, gainNode.gain.value);
+      gainNode.gain.cancelScheduledValues(now);
+      gainNode.gain.setValueAtTime(curGain, now);
+      gainNode.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+    } catch {
+      // Ignore gain ramp edge errors
+    }
+
+    setTimeout(() => {
+      try {
+        src.onended = null;
+        src.stop();
+        src.disconnect();
+      } catch {
+        // Ignore already stopped source
+      }
+      try {
+        gainNode.disconnect();
+      } catch {
+        // Ignore disconnect error
+      }
+    }, Math.round(fadeSec * 1000) + 35);
+  }
+
+  async playDialogueVo(voConfig) {
+    const file = voConfig?.file;
+    if (!file || this.muted || !this.ctx || !this.voBus) return false;
+    if (this.ctx.state === 'suspended') {
+      await this.ctx.resume().catch(() => {});
+    }
+
+    // Smoothly fade out any previous line VO over 150ms before starting the next line
+    this.stopDialogueVo(150);
+    const token = ++this.voPlaySeq;
+
+    const buffer = await this.loadAudioBuffer(file, { allowStream: false });
+    if (!buffer || buffer.streamed || token !== this.voPlaySeq || this.muted) {
+      return false;
+    }
+
+    const dur = Math.max(0.05, finiteOr(buffer.duration, 1.0));
+    const trimStart = clamp(finiteOr(voConfig.trimStart, 0), 0, Math.max(0, dur - 0.01));
+    const rawEnd = finiteOr(voConfig.trimEnd, 0);
+    const trimEnd = rawEnd > trimStart ? Math.min(rawEnd, dur) : dur;
+    const sliceDur = Math.max(0.01, trimEnd - trimStart);
+    const playbackRate = clamp(finiteOr(voConfig.playbackRate, 1.0), 0.25, 2.5);
+    const gainVal = clamp(finiteOr(voConfig.gain, 1.0), 0, 3.0);
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
+    src.playbackRate.value = playbackRate;
+
+    const gainNode = this.ctx.createGain();
+    const now = this.ctx.currentTime;
+    gainNode.gain.setValueAtTime(0.0001, now);
+    gainNode.gain.linearRampToValueAtTime(Math.max(0.0001, gainVal), now + 0.008);
+
+    src.connect(gainNode);
+    gainNode.connect(this.voBus);
+
+    const realDurMs = Math.ceil((sliceDur / playbackRate) * 1000) + 60;
+    const entry = { token, src, gainNode, endTimer: null };
+    this.activeDialogueVo = entry;
+
+    src.onended = () => {
+      if (this.activeDialogueVo && this.activeDialogueVo.token === token) {
+        this.activeDialogueVo = null;
+      }
+      try {
+        gainNode.disconnect();
+      } catch {
+        // Ignore
+      }
+    };
+    entry.endTimer = setTimeout(() => {
+      if (this.activeDialogueVo && this.activeDialogueVo.token === token) {
+        this.activeDialogueVo = null;
+      }
+    }, realDurMs);
+
+    src.start(now, trimStart, sliceDur);
+    return true;
+  }
+
   play(name, gainScale = 1.0, playOpts = null) {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
 
@@ -1806,9 +1961,25 @@ export class SoundEngine {
         this.noise(t, 0.075, 780, 1.4, 0.28);
         break;
       case 'posture_break':
-        this.noise(t, 0.16, 1900, 1.2, 0.34);
-        this.tone(t, 'sawtooth', 320, 58, 0.34, 0.32);
-        this.tone(t + 0.04, 'sine', 880, 440, 0.28, 0.16);
+      case 'posture_break_enemy':
+        this.noise(t, 0.15, 2200, 1.5, 0.30, outBus);
+        this.tone(t, 'triangle', 380, 92, 0.28, 0.28, outBus);
+        this.tone(t + 0.03, 'sine', 920, 460, 0.24, 0.16, outBus);
+        break;
+      case 'posture_break_player':
+        this.noise(t, 0.20, 950, 1.1, 0.34, outBus);
+        this.tone(t, 'triangle', 210, 52, 0.36, 0.34, outBus);
+        this.tone(t + 0.02, 'sine', 135, 44, 0.34, 0.24, outBus);
+        break;
+      case 'dialogue_type': {
+        const j = 1 + (Math.random() * 2 - 1) * 0.06;
+        this.tone(t, 'sine', 540 * j, 410 * j, 0.026, 0.075, outBus);
+        break;
+      }
+      case 'death_title_reveal':
+        this.tone(t, 'sine', 96, 36, 0.85, 0.36, outBus);
+        this.tone(t, 'triangle', 146.8, 55, 0.68, 0.24, outBus);
+        this.noiseSweep(t, 0.55, 1100, 140, 1.0, 0.28, outBus);
         break;
       case 'exec_sleb':
       case 'execution_stab':
@@ -1859,8 +2030,9 @@ export class SoundEngine {
         this.tone(t, 'sine', 340, 95, 0.42, 0.15);
         break;
       case 'stealth_snap':
-        this.tone(t, 'sawtooth', 1240, 340, 0.14, 0.24);
-        this.noise(t, 0.06, 2200, 2.5, 0.20);
+      case 'stealth_thread_snap':
+        this.tone(t, 'triangle', 1420, 320, 0.14, 0.24, outBus);
+        this.noise(t, 0.065, 2600, 2.8, 0.22, outBus);
         break;
       case 'herb_heal':
         [523.25, 659.25, 783.99, 1046.5].forEach((freq, i) => {

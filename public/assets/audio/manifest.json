@@ -1,5 +1,55 @@
 {
   "events": {
+    "alert": {
+      "category": "Enemies & Boss Teoni",
+      "label": "Enemy Spotted / Alert (!)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 18,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/demon_alert.wav",
+          "gain": 0.71,
+          "id": "var_mxexb7rn_lzng",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 0.3936,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/demon_alert.wav",
+          "gain": 0.75,
+          "id": "var_mxexbgdn_e99v",
+          "pitchCents": 0,
+          "pitchSemitones": -1,
+          "speed": 1,
+          "trimEnd": 0.3936,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/demon_alert.wav",
+          "gain": 0.61,
+          "id": "var_mxexbllv_8e7u",
+          "pitchCents": 0,
+          "pitchSemitones": 1,
+          "speed": 1,
+          "trimEnd": 0.3936,
+          "trimStart": 0
+        }
+      ],
+      "volumeJitterPct": 0
+    },
     "ambience_fire_torch": {
       "category": "Weather & Spatial Ambience",
       "label": "Fire, Torches & Burning Demons (Positional)",
@@ -205,6 +255,45 @@
           "speed": 1,
           "trimEnd": 181.2712,
           "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/bgm_boss_battle_1.mp3",
+          "gain": 0.42,
+          "id": "var_mxexrwkp_hnr1",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 305.4585,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/bgm_boss_battle_2.mp3",
+          "gain": 0.45,
+          "id": "var_mxexs0jm_sblc",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 289.1419,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/bgm_boss_battle_3.mp3",
+          "gain": 0.52,
+          "id": "var_mxexs3pw_u1fm",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 261.9777,
+          "trimStart": 0
         }
       ],
       "volumeJitterPct": 0
@@ -374,6 +463,82 @@
       ],
       "volumeJitterPct": 8
     },
+    "dash_attack_slash": {
+      "category": "Sword & Combat",
+      "label": "Dash Attack Cleave",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 35,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_woosh_1.wav",
+          "gain": 1,
+          "id": "var_mxev5ow2_11tb",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 0.3518,
+          "trimStart": 0.0881
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_woosh_1.wav",
+          "gain": 1,
+          "id": "var_mxev5zqb_4u1o",
+          "pitchCents": 0,
+          "pitchSemitones": -1,
+          "speed": 1,
+          "trimEnd": 0.3518,
+          "trimStart": 0.0881
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_woosh_1.wav",
+          "gain": 1,
+          "id": "var_mxev61pu_c5r0",
+          "pitchCents": 0,
+          "pitchSemitones": -2,
+          "speed": 1,
+          "trimEnd": 0.3518,
+          "trimStart": 0.0881
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_woosh_1.wav",
+          "gain": 1,
+          "id": "var_mxev63mq_ngrz",
+          "pitchCents": 0,
+          "pitchSemitones": 1,
+          "speed": 1,
+          "trimEnd": 0.3518,
+          "trimStart": 0.0881
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_woosh_1.wav",
+          "gain": 1,
+          "id": "var_mxev65sy_9p0i",
+          "pitchCents": 0,
+          "pitchSemitones": 2,
+          "speed": 1,
+          "trimEnd": 0.3518,
+          "trimStart": 0.0881
+        }
+      ],
+      "volumeJitterPct": 8
+    },
     "dash_whoosh": {
       "category": "Sword & Combat",
       "label": "Dash Whoosh",
@@ -436,6 +601,56 @@
         }
       ],
       "volumeJitterPct": 6
+    },
+    "death_title_reveal": {
+      "category": "Execution & Struggle",
+      "label": "Death Title Reveal Sting",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 12,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 294,
+          "file": "assets/audio/files/death_text.wav",
+          "gain": 3,
+          "id": "var_mxeuv9he_jyov",
+          "pitchCents": 100,
+          "pitchSemitones": 10,
+          "speed": 0.69,
+          "trimEnd": 4.6993,
+          "trimStart": 3.8846
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 294,
+          "file": "assets/audio/files/death_text.wav",
+          "gain": 3,
+          "id": "var_mxeuwdr2_fi9z",
+          "pitchCents": 100,
+          "pitchSemitones": 12,
+          "speed": 0.69,
+          "trimEnd": 4.6993,
+          "trimStart": 3.8846
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 294,
+          "file": "assets/audio/files/death_text.wav",
+          "gain": 3,
+          "id": "var_mxeuwgsq_p4jr",
+          "pitchCents": 100,
+          "pitchSemitones": 11,
+          "speed": 0.69,
+          "trimEnd": 4.6993,
+          "trimStart": 3.8846
+        }
+      ],
+      "volumeJitterPct": 4
     },
     "demon_claw_attack": {
       "category": "Enemies & Boss Teoni",
@@ -793,6 +1008,16 @@
       ],
       "volumeJitterPct": 10
     },
+    "dialogue_type": {
+      "category": "Focused Sense & UI",
+      "label": "Dialogue Typewriter Blip",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 35,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
     "execution_slash": {
       "category": "Execution & Struggle",
       "label": "Execution Slash (srekk)",
@@ -944,6 +1169,66 @@
         }
       ],
       "volumeJitterPct": 4
+    },
+    "flame_ember_burst": {
+      "category": "Flame & Hinokami VFX",
+      "label": "Flame Ember Burst (2x / Heavy Impact)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 30,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
+    "flame_skill_cast": {
+      "category": "Flame & Hinokami VFX",
+      "label": "Flame / Hinokami Skill Cast",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 30,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 6
+    },
+    "flame_slash_1": {
+      "category": "Flame & Hinokami VFX",
+      "label": "Flame Slash Arc 1 (Blazing)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 40,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
+    "flame_slash_2": {
+      "category": "Flame & Hinokami VFX",
+      "label": "Flame Slash Arc 2 (Rising Fire)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 40,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
+    "flame_slash_3": {
+      "category": "Flame & Hinokami VFX",
+      "label": "Flame Slash Arc 3 (Solar Cleave)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 35,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
+    "flame_ult_ignite": {
+      "category": "Flame & Hinokami VFX",
+      "label": "Hinokami Ultimate Ignition",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 20,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 5
     },
     "footstep_dirt": {
       "category": "Footsteps",
@@ -1728,6 +2013,92 @@
       ],
       "volumeJitterPct": 8
     },
+    "heavy_slash_impact": {
+      "category": "Sword & Combat",
+      "label": "Heavy Pixel-Art Slash Impact",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 30,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_hit_1.wav",
+          "gain": 1.31,
+          "id": "var_mxevfien_fmnu",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 7.5374,
+          "trimStart": 6.9389
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_hit_1.wav",
+          "gain": 1.27,
+          "id": "var_mxevfxbs_ja5x",
+          "pitchCents": 0,
+          "pitchSemitones": -1,
+          "speed": 1,
+          "trimEnd": 7.5374,
+          "trimStart": 6.9389
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_hit_1.wav",
+          "gain": 1.27,
+          "id": "var_mxevg2xq_m59h",
+          "pitchCents": 0,
+          "pitchSemitones": -2,
+          "speed": 1,
+          "trimEnd": 7.5374,
+          "trimStart": 6.9389
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_hit_1.wav",
+          "gain": 1.27,
+          "id": "var_mxevg4av_6v9i",
+          "pitchCents": 0,
+          "pitchSemitones": 1,
+          "speed": 1,
+          "trimEnd": 7.5374,
+          "trimStart": 6.9389
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/sword_slash_hit_1.wav",
+          "gain": 1.27,
+          "id": "var_mxevg5uu_4hes",
+          "pitchCents": 0,
+          "pitchSemitones": 2,
+          "speed": 1,
+          "trimEnd": 7.5374,
+          "trimStart": 6.9389
+        }
+      ],
+      "volumeJitterPct": 8
+    },
+    "heavy_slash_windup": {
+      "category": "Sword & Combat",
+      "label": "Heavy Slash Wind-Up Cue",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 25,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 6
+    },
     "herb_heal": {
       "category": "Focused Sense & UI",
       "label": "Medicinal Herb Heal",
@@ -1741,7 +2112,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 283,
           "file": "assets/audio/files/heal.wav",
-          "gain": 1,
+          "gain": 1.43,
           "id": "var_mxe9frri_kuuv",
           "pitchCents": 0,
           "pitchSemitones": 0,
@@ -1754,7 +2125,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 283,
           "file": "assets/audio/files/heal.wav",
-          "gain": 1,
+          "gain": 1.4,
           "id": "var_mxe9g2vh_62pa",
           "pitchCents": 0,
           "pitchSemitones": -1,
@@ -1767,7 +2138,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 283,
           "file": "assets/audio/files/heal.wav",
-          "gain": 1,
+          "gain": 1.44,
           "id": "var_mxe9g4qk_8iog",
           "pitchCents": 0,
           "pitchSemitones": -2,
@@ -1780,7 +2151,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 283,
           "file": "assets/audio/files/heal.wav",
-          "gain": 1,
+          "gain": 1.42,
           "id": "var_mxe9g7dl_fqu4",
           "pitchCents": 0,
           "pitchSemitones": 1,
@@ -1793,7 +2164,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 283,
           "file": "assets/audio/files/heal.wav",
-          "gain": 1,
+          "gain": 1.49,
           "id": "var_mxe9gblx_6cj7",
           "pitchCents": 0,
           "pitchSemitones": 2,
@@ -1982,6 +2353,234 @@
       ],
       "volumeJitterPct": 6
     },
+    "pixel_spark_hit": {
+      "category": "Sword & Combat",
+      "label": "Crisp Pixel Spark Hit Accent",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 55,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 300,
+          "file": "assets/audio/files/demon_death_burn.wav",
+          "gain": 0.45,
+          "id": "var_mxevl0yc_a2o2",
+          "pitchCents": 0,
+          "pitchSemitones": -7,
+          "speed": 1.95,
+          "trimEnd": 0.699,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 300,
+          "file": "assets/audio/files/demon_death_burn.wav",
+          "gain": 0.45,
+          "id": "var_mxewim1b_o0yo",
+          "pitchCents": 0,
+          "pitchSemitones": -9,
+          "speed": 1.95,
+          "trimEnd": 0.699,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 300,
+          "file": "assets/audio/files/demon_death_burn.wav",
+          "gain": 0.45,
+          "id": "var_mxewiopz_rxm7",
+          "pitchCents": 0,
+          "pitchSemitones": -11,
+          "speed": 1.95,
+          "trimEnd": 0.699,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 300,
+          "file": "assets/audio/files/demon_death_burn.wav",
+          "gain": 0.45,
+          "id": "var_mxewiqh7_l100",
+          "pitchCents": 0,
+          "pitchSemitones": -5,
+          "speed": 1.95,
+          "trimEnd": 0.699,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 300,
+          "file": "assets/audio/files/demon_death_burn.wav",
+          "gain": 0.45,
+          "id": "var_mxewitw6_brwp",
+          "pitchCents": 0,
+          "pitchSemitones": -2,
+          "speed": 1.95,
+          "trimEnd": 0.699,
+          "trimStart": 0
+        }
+      ],
+      "volumeJitterPct": 10
+    },
+    "posture_break_enemy": {
+      "category": "Sword & Combat",
+      "label": "Enemy Posture Break",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 20,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.7,
+          "id": "var_mxev4ncu_1770",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.7,
+          "id": "var_mxev4sf6_8k34",
+          "pitchCents": 0,
+          "pitchSemitones": -1,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.7,
+          "id": "var_mxev4tsi_y9sx",
+          "pitchCents": 0,
+          "pitchSemitones": -2,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.7,
+          "id": "var_mxev4vdm_zknw",
+          "pitchCents": 0,
+          "pitchSemitones": 1,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.7,
+          "id": "var_mxev4x57_l568",
+          "pitchCents": 0,
+          "pitchSemitones": 2,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0
+        }
+      ],
+      "volumeJitterPct": 6
+    },
+    "posture_break_player": {
+      "category": "Sword & Combat",
+      "label": "Player Posture Break",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 18,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.73,
+          "id": "var_mxev3q49_y0ix",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0.0385
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.73,
+          "id": "var_mxev44i2_ibqm",
+          "pitchCents": 0,
+          "pitchSemitones": -1,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0.0385
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.73,
+          "id": "var_mxev46jm_kj74",
+          "pitchCents": 0,
+          "pitchSemitones": 1,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0.0385
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.73,
+          "id": "var_mxev4903_z6vw",
+          "pitchCents": 0,
+          "pitchSemitones": 2,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0.0385
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/posture_break.wav",
+          "gain": 0.73,
+          "id": "var_mxev4bjm_953d",
+          "pitchCents": 0,
+          "pitchSemitones": -2,
+          "speed": 1,
+          "trimEnd": 0.6842,
+          "trimStart": 0.0385
+        }
+      ],
+      "volumeJitterPct": 6
+    },
     "sense_activate": {
       "category": "Focused Sense & UI",
       "label": "Focused Sense Activate",
@@ -2150,6 +2749,82 @@
       "spatial": null,
       "variations": [],
       "volumeJitterPct": 3
+    },
+    "stealth_thread_snap": {
+      "category": "Execution & Struggle",
+      "label": "Stealth Thread Snap Alert",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 25,
+      "spatial": null,
+      "variations": [
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/thread_snap.wav",
+          "gain": 1.2,
+          "id": "var_mxeuxb0d_el9o",
+          "pitchCents": 0,
+          "pitchSemitones": 0,
+          "speed": 1,
+          "trimEnd": 0.2448,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/thread_snap.wav",
+          "gain": 1.2,
+          "id": "var_mxeuxr4a_xeox",
+          "pitchCents": 0,
+          "pitchSemitones": -1,
+          "speed": 1,
+          "trimEnd": 0.2448,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/thread_snap.wav",
+          "gain": 1.2,
+          "id": "var_mxeuxt2a_wqyu",
+          "pitchCents": 0,
+          "pitchSemitones": -2,
+          "speed": 1,
+          "trimEnd": 0.2448,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/thread_snap.wav",
+          "gain": 1.2,
+          "id": "var_mxeuxuul_9sp5",
+          "pitchCents": 0,
+          "pitchSemitones": 1,
+          "speed": 1,
+          "trimEnd": 0.2448,
+          "trimStart": 0
+        },
+        {
+          "enabled": true,
+          "fadeInMs": 0,
+          "fadeOutMs": 0,
+          "file": "assets/audio/files/thread_snap.wav",
+          "gain": 1.2,
+          "id": "var_mxeuxyy2_7daj",
+          "pitchCents": 0,
+          "pitchSemitones": 2,
+          "speed": 1,
+          "trimEnd": 0.2448,
+          "trimStart": 0
+        }
+      ],
+      "volumeJitterPct": 6
     },
     "sword_clang_block": {
       "category": "Sword & Combat",
@@ -2332,7 +3007,7 @@
           "pitchCents": 0,
           "pitchSemitones": -3,
           "speed": 0.92,
-          "trimEnd": 0.7105,
+          "trimEnd": 0.6278,
           "trimStart": 0.3021
         },
         {
@@ -2345,7 +3020,7 @@
           "pitchCents": 0,
           "pitchSemitones": -2,
           "speed": 0.92,
-          "trimEnd": 0.7105,
+          "trimEnd": 0.6255,
           "trimStart": 0.309
         },
         {
@@ -2358,7 +3033,7 @@
           "pitchCents": 0,
           "pitchSemitones": -1,
           "speed": 0.92,
-          "trimEnd": 0.7105,
+          "trimEnd": 0.6293,
           "trimStart": 0.3006
         },
         {
@@ -2371,7 +3046,7 @@
           "pitchCents": 0,
           "pitchSemitones": 0,
           "speed": 0.92,
-          "trimEnd": 0.7105,
+          "trimEnd": 0.6278,
           "trimStart": 0.2778
         }
       ],
@@ -2523,8 +3198,8 @@
           "pitchCents": 0,
           "pitchSemitones": 0,
           "speed": 1,
-          "trimEnd": 0.664,
-          "trimStart": 0.3097
+          "trimEnd": 0.6113,
+          "trimStart": 0.3117
         },
         {
           "enabled": true,
@@ -2536,8 +3211,8 @@
           "pitchCents": 0,
           "pitchSemitones": -1,
           "speed": 1,
-          "trimEnd": 0.664,
-          "trimStart": 0.3097
+          "trimEnd": 0.6255,
+          "trimStart": 0.3117
         },
         {
           "enabled": true,
@@ -2549,7 +3224,7 @@
           "pitchCents": 0,
           "pitchSemitones": -2,
           "speed": 1,
-          "trimEnd": 0.664,
+          "trimEnd": 0.6154,
           "trimStart": 0.3097
         },
         {
@@ -2562,7 +3237,7 @@
           "pitchCents": 0,
           "pitchSemitones": 1,
           "speed": 1,
-          "trimEnd": 0.664,
+          "trimEnd": 0.6215,
           "trimStart": 0.3097
         }
       ],
@@ -2581,7 +3256,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/item_pickup.mp3",
-          "gain": 1.31,
+          "gain": 2.09,
           "id": "var_mxe9dw1w_s75o",
           "pitchCents": 0,
           "pitchSemitones": 0,
@@ -2594,7 +3269,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/item_pickup.mp3",
-          "gain": 1.36,
+          "gain": 2.07,
           "id": "var_mxe9dyvk_1ryr",
           "pitchCents": 0,
           "pitchSemitones": -1,
@@ -2607,7 +3282,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/item_pickup.mp3",
-          "gain": 1.43,
+          "gain": 2.03,
           "id": "var_mxe9e4ym_kdo3",
           "pitchCents": 0,
           "pitchSemitones": -2,
@@ -2620,7 +3295,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/item_pickup.mp3",
-          "gain": 1.47,
+          "gain": 2.07,
           "id": "var_mxe9e6qp_lb5j",
           "pitchCents": 0,
           "pitchSemitones": 1,
@@ -2633,7 +3308,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/item_pickup.mp3",
-          "gain": 1.47,
+          "gain": 2.06,
           "id": "var_mxe9eh2t_1gvj",
           "pitchCents": 0,
           "pitchSemitones": 2,
@@ -2746,7 +3421,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/teoni_roar.wav",
-          "gain": 1,
+          "gain": 1.5,
           "id": "var_mxe971k0_cl64",
           "pitchCents": 0,
           "pitchSemitones": -12,
@@ -2759,7 +3434,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/teoni_roar.wav",
-          "gain": 1,
+          "gain": 1.53,
           "id": "var_mxe97jam_9gff",
           "pitchCents": 0,
           "pitchSemitones": -12,
@@ -2772,7 +3447,7 @@
           "fadeInMs": 0,
           "fadeOutMs": 0,
           "file": "assets/audio/files/teoni_roar.wav",
-          "gain": 1,
+          "gain": 1.54,
           "id": "var_mxe97p8l_285x",
           "pitchCents": 0,
           "pitchSemitones": -12,
@@ -2858,6 +3533,66 @@
         }
       ],
       "volumeJitterPct": 4
+    },
+    "water_skill_cast": {
+      "category": "Water Breathing & VFX",
+      "label": "Water Skill Cast / Hydro Surge",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 30,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 6
+    },
+    "water_slash_1": {
+      "category": "Water Breathing & VFX",
+      "label": "Water Slash Arc 1 (Flowing)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 40,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
+    "water_slash_2": {
+      "category": "Water Breathing & VFX",
+      "label": "Water Slash Arc 2 (Reverse)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 40,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
+    "water_slash_3": {
+      "category": "Water Breathing & VFX",
+      "label": "Water Slash Arc 3 (Finisher)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 35,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
+    },
+    "water_ult_finish": {
+      "category": "Water Breathing & VFX",
+      "label": "Water Ult Finish / Torrent Release",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 25,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 6
+    },
+    "water_ult_strike": {
+      "category": "Water Breathing & VFX",
+      "label": "Water Ult Strike (Constant Flux)",
+      "loop": false,
+      "mode": "random",
+      "pitchJitterCents": 45,
+      "spatial": null,
+      "variations": [],
+      "volumeJitterPct": 8
     },
     "weather_thunder_strike": {
       "category": "Weather & Spatial Ambience",

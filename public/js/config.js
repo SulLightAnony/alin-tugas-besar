@@ -1,6 +1,8 @@
 // Data-Driven Game Registry for Demon Slayer Counterfeit 2.0 (100% English)
 // Mount Fujikasane Final Selection Forest — Stats, Breathing Arts & Support Hooks
 
+export const STAT_CAP = 100;
+
 export const STATS_META = [
   {
     idx: 0,
@@ -8,11 +10,10 @@ export const STATS_META = [
     name: 'Olfactory Sense',
     sub: 'Scent, Stealth & Crit',
     accent: '#4fb6d6',
-    desc: 'Widens scent-vector tracking radius, expands Stealth Red Thread corridor tolerance, and raises Critical Strike chance.',
+    desc: 'Expands Stealth Red Thread corridor tolerance and raises Critical Strike chance.',
     metrics: (pts) => [
-      ['SCENT', `${220 + pts * 40}px`],
-      ['THREAD', `${(20 + pts * 2.5).toFixed(1)}px`],
-      ['CRIT', `${Math.min(65, 10 + pts * 4)}%`],
+      ['THREAD', `${(20 + pts * 0.4).toFixed(1)}px`],
+      ['CRIT', `${Math.min(40, 10 + pts * 0.3).toFixed(1)}%`],
     ],
   },
   {
@@ -21,11 +22,10 @@ export const STATS_META = [
     name: 'Swordsmanship',
     sub: 'Attack Power (ATK)',
     accent: '#d9535c',
-    desc: 'Raises base ATK, Nichirin combo damage, Breathing skill ATK scaling, and posture break pressure.',
+    desc: 'Raises base ATK and Nichirin combo slash damage.',
     metrics: (pts) => [
-      ['ATK', `${12 + pts * 3}`],
-      ['SLASH', `${24 + pts * 5} DMG`],
-      ['FORMS', `x${(1 + pts * 0.11).toFixed(2)}`],
+      ['ATK', `${(10 + pts * 0.65).toFixed(1)}`],
+      ['SLASH', `${(20 + pts * 0.30).toFixed(1)} DMG`],
     ],
   },
   {
@@ -36,10 +36,10 @@ export const STATS_META = [
     accent: '#5bc09c',
     desc: 'Expands Max Breathing SP, accelerates Breathing SP recovery, and reduces active Breathing Art cooldowns.',
     metrics: (pts) => {
-      const cdr = Math.round((1 - Math.max(0.65, 1 / (1 + pts * 0.055))) * 100);
+      const cdr = Math.round((1 - Math.max(0.50, 1 / (1 + pts * 0.012))) * 100);
       return [
-        ['MAX SP', `${100 + pts * 15}`],
-        ['SP REGEN', `${(5.5 + pts * 1.1).toFixed(1)}/s`],
+        ['MAX SP', `${Math.round(100 + pts * 1.0)}`],
+        ['SP REGEN', `${(5.5 + pts * 0.055).toFixed(1)}/s`],
         ['CDR', `-${cdr}%`],
       ];
     },
@@ -50,11 +50,10 @@ export const STATS_META = [
     name: 'Footwork',
     sub: 'Agility (AGI)',
     accent: '#98c362',
-    desc: 'Increases combo cadence, Breathing Dash velocity, and dash invulnerability frames.',
+    desc: 'Increases combo cadence and dash invulnerability frames.',
     metrics: (pts) => [
-      ['AGI', `${12 + pts * 3}`],
-      ['DASH', `${(275 + pts * 14).toFixed(0)}px/s`],
-      ['IFRAME', `${(0.24 + pts * 0.015).toFixed(2)}s`],
+      ['AGI', `${(12 + pts * 0.75).toFixed(1)}`],
+      ['IFRAME', `${(0.24 + pts * 0.0025).toFixed(2)}s`],
     ],
   },
   {
@@ -65,18 +64,18 @@ export const STATS_META = [
     accent: '#e09348',
     desc: 'Fortifies Max HP, increases Block DEF to curb posture loss, reduces direct damage, and boosts ULT gain.',
     metrics: (pts) => [
-      ['MAX HP', `${100 + pts * 18}`],
-      ['DEF', `${(10 + pts * 2.5).toFixed(1)}`],
-      ['ULT', `x${(1 + pts * 0.12).toFixed(2)}`],
+      ['MAX HP', `${Math.round(100 + pts * 4.5)}`],
+      ['DEF', `${(10 + pts * 0.65).toFixed(1)}`],
+      ['ULT', `x${(1 + pts * 0.015).toFixed(2)}`],
     ],
   },
 ];
 
 // Per-Ultimate duration scaling ONLY (global Breath Endurance passive removed per Section 4.4)
 export function getUltDuration(skillId, level = 1) {
-  const lv = Math.max(1, Math.min(5, level));
-  if (skillId === 7) return 5.0 + (lv - 1) * 1.4;
-  if (skillId === 8) return 8.0 + (lv - 1) * 2.0;
+  const lv = Math.max(1, Math.min(10, level));
+  if (skillId === 7) return 5.0 + (lv - 1) * 0.65;
+  if (skillId === 8) return 8.0 + (lv - 1) * 0.90;
   return 0;
 }
 
@@ -248,21 +247,21 @@ export function getSkillById(id) {
 export function getSkillLevel(skillsState, skillId) {
   const levels = (skillsState && skillsState.levels) || {};
   const raw = levels[skillId] ?? levels[String(skillId)];
-  if (skillId === 9) return Math.max(0, Math.min(5, Number(raw || 0)));
-  if (raw !== undefined && raw !== null) return Math.max(1, Math.min(5, Number(raw)));
+  const maxLv = skillId === 7 || skillId === 8 ? 10 : 20;
+  if (raw !== undefined && raw !== null) return Math.max(1, Math.min(maxLv, Number(raw)));
   const unlocked = (skillsState && skillsState.unlocked) || [];
   return unlocked.includes(skillId) ? 1 : 0;
 }
 
 export function getSkillSpCost(skill, level = 1) {
   if (!skill || skill.type !== 'active') return 0;
-  const lv = Math.max(1, Math.min(5, level));
-  return Math.round(Math.max(10, skill.sp - (lv - 1) * 1.5));
+  const lv = Math.max(1, Math.min(20, level));
+  return Math.round(Math.max(10, skill.sp - (lv - 1) * 0.5));
 }
 
 export function getSkillCd(skill, level = 1) {
   if (!skill || skill.type !== 'active') return 0;
-  const lv = Math.max(1, Math.min(5, level));
-  const mult = Math.max(0.72, 1 - (lv - 1) * 0.07);
+  const lv = Math.max(1, Math.min(20, level));
+  const mult = Math.max(0.70, 1 - (lv - 1) * 0.015);
   return Math.max(1.2, skill.cd * mult);
 }

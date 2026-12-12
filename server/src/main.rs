@@ -443,6 +443,16 @@ async fn main() {
             "/api/studio/audio/save",
             post(studio_save_audio_manifest).layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
         )
+        .route(
+            "/api/studio/dialogue",
+            get(studio_get_dialogue)
+                .post(studio_save_dialogue)
+                .layer(DefaultBodyLimit::max(4 * 1024 * 1024)),
+        )
+        .route(
+            "/api/studio/portrait",
+            post(studio_upload_portrait).layer(DefaultBodyLimit::max(12 * 1024 * 1024)),
+        )
         .nest_service("/studio", ServeDir::new(&studio_dir))
         .nest_service("/", ServeDir::new(&public_dir))
         .with_state(state);
@@ -1254,7 +1264,11 @@ fn contains_forbidden_materials_ref(val: &serde_json::Value) -> bool {
     match val {
         serde_json::Value::String(s) => {
             let low = s.to_ascii_lowercase();
-            low.contains("materials/") || low.contains("materials\\") || low.contains("..")
+            low.contains("materials/")
+                || low.contains("materials\\")
+                || low.contains("../")
+                || low.contains("..\\")
+                || low.trim() == ".."
         }
         serde_json::Value::Array(arr) => arr.iter().any(contains_forbidden_materials_ref),
         serde_json::Value::Object(map) => map.values().any(contains_forbidden_materials_ref),
@@ -1469,5 +1483,256 @@ async fn studio_save_audio_manifest(
     Ok(Json(StudioSaveRes {
         ok: true,
         path: "assets/audio/manifest.json".to_string(),
+    }))
+}
+
+fn read_dialogue_manifest_value(public_dir: &Path) -> serde_json::Value {
+    let dialogue_path = public_dir.join("assets").join("dialogue.json");
+    if let Ok(raw) = fs::read_to_string(&dialogue_path) {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if val.is_object() {
+                return val;
+            }
+        }
+    }
+    serde_json::json!({
+        "version": "1.0",
+        "expressions": [],
+        "lines": []
+    })
+}
+
+fn write_dialogue_manifest_value(
+    public_dir: &Path,
+    val: &serde_json::Value,
+) -> Result<(), ApiError> {
+    if !val.is_object() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Dialogue payload must be a JSON object.",
+        ));
+    }
+    if contains_forbidden_materials_ref(val) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Dialogue manifest must never reference materials/ or parent traversal paths.",
+        ));
+    }
+    let assets_dir = public_dir.join("assets");
+    fs::create_dir_all(&assets_dir).map_err(internal_error)?;
+    let target = assets_dir.join("dialogue.json");
+    let tmp = assets_dir.join("dialogue.json.tmp");
+    let pretty = serde_json::to_string_pretty(val).map_err(internal_error)?;
+    fs::write(&tmp, pretty).map_err(internal_error)?;
+    fs::rename(&tmp, &target).map_err(internal_error)?;
+    Ok(())
+}
+
+fn sanitize_slug(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    let collapsed: String = cleaned
+        .split('_')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("_");
+    if collapsed.is_empty() {
+        fallback.to_string()
+    } else {
+        collapsed.chars().take(64).collect()
+    }
+}
+
+fn is_allowed_image_ext(name: &str) -> Option<&'static str> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some("png")
+    } else if lower.ends_with(".webp") {
+        Some("webp")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some("jpg")
+    } else {
+        None
+    }
+}
+
+#[derive(Serialize)]
+struct StudioPortraitRes {
+    ok: bool,
+    expression: serde_json::Value,
+}
+
+/// GET /api/studio/dialogue — Returns public/assets/dialogue.json.
+async fn studio_get_dialogue(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    Ok(Json(read_dialogue_manifest_value(&state.public_dir)))
+}
+
+/// POST /api/studio/dialogue — Validates and atomically persists public/assets/dialogue.json.
+async fn studio_save_dialogue(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<serde_json::Value>,
+) -> Result<Json<StudioSaveRes>, ApiError> {
+    let target_obj = if let Some(inner) = payload.get("manifest") {
+        if inner.is_object() {
+            inner.clone()
+        } else {
+            payload
+        }
+    } else {
+        payload
+    };
+    write_dialogue_manifest_value(&state.public_dir, &target_obj)?;
+    Ok(Json(StudioSaveRes {
+        ok: true,
+        path: "assets/dialogue.json".to_string(),
+    }))
+}
+
+/// POST /api/studio/portrait — Accepts PNG/WebP/JPG expression upload, stores safely in public/assets/portraits/,
+/// and registers the expression inside public/assets/dialogue.json.
+async fn studio_upload_portrait(
+    State(state): State<Arc<AppState>>,
+    request: Request,
+) -> Result<Json<StudioPortraitRes>, ApiError> {
+    const MAX_PORTRAIT_BYTES: usize = 12 * 1024 * 1024;
+    let mut character_raw = String::from("Tanjiro Kamado");
+    let mut label_raw = String::new();
+    let mut key_raw = String::new();
+    let mut orig_filename = String::new();
+    let mut img_bytes: Vec<u8> = Vec::new();
+
+    let mut multipart = Multipart::from_request(request, &state)
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_REQUEST, format!("Invalid portrait multipart upload: {e}")))?;
+
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_REQUEST, format!("Multipart field error: {e}")))?
+    {
+        let field_name = field.name().unwrap_or("").to_string();
+        if let Some(fname) = field.file_name().map(|s| s.to_string()) {
+            orig_filename = fname;
+            let mut total = 0usize;
+            while let Some(chunk) = field
+                .chunk()
+                .await
+                .map_err(|e| api_error(StatusCode::BAD_REQUEST, format!("Portrait upload error: {e}")))?
+            {
+                total = total.saturating_add(chunk.len());
+                if total > MAX_PORTRAIT_BYTES {
+                    return Err(api_error(
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Portrait image exceeds 12 MB limit.",
+                    ));
+                }
+                img_bytes.extend_from_slice(&chunk);
+            }
+        } else if let Ok(text) = field.text().await {
+            match field_name.as_str() {
+                "character" => character_raw = text,
+                "label" => label_raw = text,
+                "key" => key_raw = text,
+                _ => {}
+            }
+        }
+    }
+
+    if img_bytes.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "No portrait image uploaded.",
+        ));
+    }
+    let ext = is_allowed_image_ext(&orig_filename).ok_or_else(|| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Only .png, .webp, and .jpg/.jpeg portrait images are supported.",
+        )
+    })?;
+
+    let char_clean = if character_raw.trim().is_empty() {
+        "Custom Character".to_string()
+    } else {
+        character_raw.trim().to_string()
+    };
+    let char_dir_slug = {
+        let low = char_clean.to_ascii_lowercase();
+        if low.contains("tanjiro") {
+            "tanjiro".to_string()
+        } else if low.contains("teoni") {
+            "teoni".to_string()
+        } else {
+            sanitize_slug(&char_clean, "custom")
+        }
+    };
+
+    let key_slug = if key_raw.trim().is_empty() {
+        let label_slug = sanitize_slug(&label_raw, &sanitize_slug(&orig_filename, "custom_expr"));
+        if label_slug.starts_with(&format!("{char_dir_slug}_")) {
+            label_slug
+        } else {
+            format!("{char_dir_slug}_{label_slug}")
+        }
+    } else {
+        sanitize_slug(&key_raw, "custom_expr")
+    };
+
+    let final_label = if label_raw.trim().is_empty() {
+        key_slug.replace('_', " ")
+    } else {
+        label_raw.trim().to_string()
+    };
+
+    let file_stem = sanitize_slug(
+        key_slug.strip_prefix(&format!("{char_dir_slug}_")).unwrap_or(&key_slug),
+        "expression",
+    );
+    let safe_filename = format!("{file_stem}.{ext}");
+
+    let portraits_root = state.public_dir.join("assets").join("portraits");
+    let char_dir = portraits_root.join(&char_dir_slug);
+    fs::create_dir_all(&char_dir).map_err(internal_error)?;
+    let dst_path = char_dir.join(&safe_filename);
+    fs::write(&dst_path, &img_bytes).map_err(internal_error)?;
+
+    let rel_image_path = format!("assets/portraits/{char_dir_slug}/{safe_filename}");
+    let new_expr = serde_json::json!({
+        "key": key_slug,
+        "label": final_label,
+        "character": char_clean,
+        "imagePath": rel_image_path,
+    });
+
+    // Register or update the expression directly inside public/assets/dialogue.json
+    let mut dialogue_doc = read_dialogue_manifest_value(&state.public_dir);
+    if !dialogue_doc.is_object() {
+        dialogue_doc = serde_json::json!({ "version": "1.0", "expressions": [], "lines": [] });
+    }
+    if let Some(obj) = dialogue_doc.as_object_mut() {
+        let expr_arr = obj
+            .entry("expressions")
+            .or_insert_with(|| serde_json::json!([]));
+        if let Some(list) = expr_arr.as_array_mut() {
+            if let Some(existing) = list.iter_mut().find(|item| {
+                item.get("key").and_then(|v| v.as_str()) == Some(&key_slug)
+            }) {
+                *existing = new_expr.clone();
+            } else {
+                list.push(new_expr.clone());
+            }
+        }
+    }
+    write_dialogue_manifest_value(&state.public_dir, &dialogue_doc)?;
+
+    Ok(Json(StudioPortraitRes {
+        ok: true,
+        expression: new_expr,
     }))
 }

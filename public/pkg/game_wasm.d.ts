@@ -151,6 +151,7 @@ export class GameEngine {
      */
     solve_basis_coordinates_json(id_a: string, id_b: string): string;
     start_stage(_stage_id: number, keep_saved_pos: boolean): void;
+    start_teoni_phase2_transform(): void;
     start_world(keep_saved_pos: boolean): void;
     step(dt_raw: number): void;
     /**
@@ -249,6 +250,7 @@ export interface InitOutput {
     readonly gameengine_set_ult: (a: number, b: number) => void;
     readonly gameengine_solve_basis_coordinates_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly gameengine_start_stage: (a: number, b: number, c: number) => void;
+    readonly gameengine_start_teoni_phase2_transform: (a: number) => void;
     readonly gameengine_start_world: (a: number, b: number) => void;
     readonly gameengine_step: (a: number, b: number) => void;
     readonly gameengine_toggle_lock_on: (a: number) => void;

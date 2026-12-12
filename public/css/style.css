@@ -761,101 +761,108 @@ button:disabled {
   pointer-events: none;
 }
 
-/* Teoni Boss HP & Posture Bar */
+/* Teoni Boss Health Bar — Clean Minimal: Boss Name + Health Bar ONLY (NO outer container box!) */
 .boss-hud {
   position: absolute;
-  top: 3.2%;
+  top: 3.4%;
   left: 50%;
   transform: translateX(-50%);
-  width: min(400px, 48vw);
-  padding: 7px 12px;
+  width: min(440px, 52vw);
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 5px;
   pointer-events: none;
 }
 
-.boss-head-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-
 .boss-name {
   font-family: var(--font-display);
-  font-size: 12px;
+  font-size: 14px;
   font-weight: 700;
-  letter-spacing: 0.6px;
+  letter-spacing: 1.8px;
   color: var(--ink-white);
-  text-shadow: 1px 1px 0 var(--border-dark);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.92), 1px 1px 0 #090708;
 }
 
-.boss-stun-tag {
-  font-family: var(--font-ui);
-  font-size: 10px;
-  font-weight: 700;
-  color: #ff4b69;
-  animation: alertBlink 300ms steps(2, end) infinite;
+.boss-hp-track {
+  width: 100%;
+  height: 11px;
+  background: rgba(18, 9, 12, 0.82);
+  border: 1px solid rgba(10, 7, 9, 0.95);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
 }
 
-.boss-hp-track  { height: 11px; }
-.boss-pos-track { height: 6px; }
+.boss-hp-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #7a1020 0%, #c81e34 65%, #ef3b52 100%);
+  transition: width 75ms linear;
+}
 
-/* Neck-Cutting Struggle Clash Bar */
+.boss-hp-fill.phase2 {
+  background: linear-gradient(90deg, #4a1278 0%, #8e2de2 65%, #c77dff 100%);
+}
+
+.boss-pos-track {
+  width: 100%;
+  height: 4px;
+  background: rgba(18, 12, 8, 0.82);
+  border: 1px solid rgba(10, 7, 9, 0.95);
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.boss-pos-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #b88428 0%, #e8c374 70%, #fff0b8 100%);
+  transition: width 75ms linear;
+}
+
+.boss-pos-fill.broken {
+  background: #ff3858;
+}
+
+/* Neck-Cutting Struggle Progress Bar — Clean Red Bar ONLY with Subtle Shake (NO outer box or labels!) */
+@keyframes struggleShake {
+  0%   { transform: translateX(-50%) translate(0px, 0px); }
+  25%  { transform: translateX(-50%) translate(-1.5px, 0.8px); }
+  50%  { transform: translateX(-50%) translate(1.4px, -0.8px); }
+  75%  { transform: translateX(-50%) translate(-1.0px, -0.6px); }
+  100% { transform: translateX(-50%) translate(0px, 0px); }
+}
+
 .struggle-hud {
   position: absolute;
   bottom: 18%;
   left: 50%;
   transform: translateX(-50%);
-  width: min(360px, 52vw);
-  padding: 10px 14px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  border-color: var(--accent-critical);
+  width: min(340px, 48vw);
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
   pointer-events: none;
-}
-
-.struggle-title {
-  font-family: var(--font-display);
-  font-size: 13px;
-  font-weight: 700;
-  color: #ff4b69;
-  text-shadow: 2px 2px 0 var(--border-dark);
+  animation: struggleShake 120ms linear infinite;
 }
 
 .struggle-track {
   position: relative;
   width: 100%;
-  height: 15px;
-  background-color: #361017;
-  border: 2px solid var(--border-dark);
+  height: 13px;
+  background-color: rgba(24, 8, 12, 0.84);
+  border: 1px solid rgba(10, 6, 8, 0.95);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.72);
   overflow: hidden;
 }
 
 .struggle-fill {
   height: 100%;
-  background: linear-gradient(90deg, #e8c374 0%, #fff0c2 100%);
-}
-
-.struggle-mid-notch {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 50%;
-  width: 2px;
-  margin-left: -1px;
-  background-color: var(--border-dark);
-}
-
-.struggle-prompt {
-  font-family: var(--font-ui);
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--ink-white);
-  animation: alertBlink 260ms steps(2, end) infinite;
+  background: linear-gradient(90deg, #8a1020 0%, #d42038 62%, #ff475e 100%);
+  transition: width 45ms linear;
 }
 
 /* Toggleable Vector Telemetry Slate (V / F3 or Pause Modal Top-Right) */
@@ -1087,11 +1094,11 @@ button:disabled {
 
 .dialogue-box {
   position: relative;
-  width: min(820px, 94%);
+  width: min(860px, 94%);
   display: grid;
-  grid-template-columns: 108px 1fr;
-  gap: 16px;
-  padding: 14px 18px 12px;
+  grid-template-columns: 162px 1fr;
+  gap: 18px;
+  padding: 14px 18px 14px;
   background-color: rgba(20, 16, 15, 0.96);
   border: 2px solid var(--border-dark);
   box-shadow:
@@ -1132,17 +1139,17 @@ button:disabled {
   overflow: visible;
 }
 
-/* ~25% Pop-Out Portrait extending cleanly above the dialogue box top border */
+/* Enlarged +50% (1.5x) Portrait with Preserved ~25% Top Pop-Out Overlap above Dialogue Frame */
 .dlg-portrait {
   position: relative;
   z-index: 6;
-  width: 104px;
-  height: 118px;
-  margin-top: -42px;
+  width: 156px;
+  height: 177px;
+  margin-top: -58px;
   background-color: var(--panel-shadow);
   border: 2px solid var(--brass-trim);
   box-shadow:
-    0 6px 16px rgba(0, 0, 0, 0.86),
+    0 8px 20px rgba(0, 0, 0, 0.88),
     inset 1px 1px 0 rgba(255, 255, 255, 0.16);
   image-rendering: auto;
   object-fit: cover;
@@ -1159,8 +1166,19 @@ button:disabled {
 .dlg-head {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   padding-bottom: 5px;
   border-bottom: 1px solid #2b2420;
+}
+
+.dlg-mood {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.4px;
+  color: rgba(230, 212, 168, 0.72);
+  font-style: italic;
 }
 
 .dlg-speaker {
@@ -2677,15 +2695,178 @@ button:disabled {
   color: var(--ink-white);
 }
 
+/* ======================== CINEMATIC IN-WORLD DEATH OVERLAY & GLOBAL FADE CURTAIN ======================== */
+@keyframes deathTitleSlam {
+  0% {
+    opacity: 0;
+    transform: scale(1.62);
+    letter-spacing: 8px;
+  }
+  65% {
+    opacity: 1;
+    transform: scale(0.97);
+    letter-spacing: 2.2px;
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1.0);
+    letter-spacing: 2.5px;
+  }
+}
+
+@keyframes deathMenuFadeIn {
+  0%   { opacity: 0; transform: translateY(10px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes deathScreenShake {
+  0%   { transform: translate(0, 0); }
+  18%  { transform: translate(-7px, 4px); }
+  36%  { transform: translate(6px, -5px); }
+  54%  { transform: translate(-4px, -3px); }
+  74%  { transform: translate(3px, 2px); }
+  100% { transform: translate(0, 0); }
+}
+
+#game-stage.death-shake {
+  animation: deathScreenShake 290ms cubic-bezier(0.22, 0.61, 0.36, 1) 1;
+}
+
+.death-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 42;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(6, 3, 5, 0.42) 0%,
+    rgba(4, 2, 4, 0.80) 58%,
+    rgba(0, 0, 0, 0.94) 100%
+  );
+  pointer-events: auto;
+  user-select: none;
+}
+
+.death-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  margin-bottom: 24px;
+}
+
+.death-title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(28px, 4.4vw, 54px);
+  font-weight: 700;
+  color: #c81b2c;
+  text-shadow:
+    0 0 28px rgba(176, 16, 34, 0.65),
+    0 3px 10px rgba(0, 0, 0, 0.96);
+  letter-spacing: 2.5px;
+  text-align: center;
+  opacity: 0;
+}
+
+.death-overlay.revealed .death-title {
+  animation: deathTitleSlam 300ms cubic-bezier(0.16, 0.92, 0.28, 1) forwards;
+}
+
+.death-menu {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  opacity: 0;
+}
+
+.death-overlay.revealed .death-menu {
+  animation: deathMenuFadeIn 480ms ease 260ms forwards;
+}
+
+/* Plain white text menu items — ZERO borders, ZERO boxes, ZERO backgrounds */
+.death-text-btn {
+  appearance: none;
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 4px 12px;
+  margin: 0;
+  cursor: pointer;
+  font-family: var(--font-display);
+  font-size: clamp(14px, 1.55vw, 18px);
+  font-weight: 600;
+  letter-spacing: 1.4px;
+  color: rgba(246, 242, 236, 0.88);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.95);
+  transition: color 140ms ease, transform 140ms ease, text-shadow 140ms ease;
+}
+
+.death-text-btn:hover,
+.death-text-btn:focus-visible {
+  color: #ffffff;
+  transform: scale(1.05);
+  text-shadow:
+    0 0 14px rgba(255, 255, 255, 0.55),
+    0 2px 8px rgba(0, 0, 0, 0.96);
+  text-decoration: underline;
+  text-underline-offset: 6px;
+}
+
+.death-tip {
+  position: absolute;
+  bottom: 5.5%;
+  left: 0;
+  right: 0;
+  width: fit-content;
+  max-width: 50vw;
+  margin: 0 auto;
+  text-align: center;
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.45;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  letter-spacing: 0.4px;
+  color: rgba(214, 206, 196, 0.62);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.92);
+  opacity: 0;
+}
+
+.death-overlay.revealed .death-tip {
+  animation: deathMenuFadeIn 540ms ease 420ms forwards;
+}
+
+/* Global Smooth Fade-to-Black Curtain (Always Above HUD & Modals) */
+.scene-fade-curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  background: #000000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 340ms ease;
+}
+
+.scene-fade-curtain.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 @media (max-width: 640px) {
   .dialogue-box {
-    grid-template-columns: 68px 1fr;
-    gap: 10px;
+    grid-template-columns: 100px 1fr;
+    gap: 12px;
     padding: 10px;
   }
   .dlg-portrait {
-    width: 64px;
-    height: 64px;
+    width: 96px;
+    height: 108px;
+    margin-top: -36px;
   }
   .dlg-text {
     font-size: 14px;
@@ -2700,8 +2881,7 @@ button:disabled {
   .hud-pts-badge,
   .spotted-seal,
   .kb-slot-btn.listening,
-  .boss-stun-tag,
-  .struggle-prompt,
+  .struggle-hud,
   .fill-posture.broken,
   .dlg-next-hint {
     animation: none !important;

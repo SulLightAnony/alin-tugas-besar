@@ -1,76 +1,99 @@
-// Clean Cinematic English Dialogue Engine (Update 3 — Section 4.5)
-// Typewriter effect, 1-Click Finish / 2nd-Click Advance, Hold-Click Skip (clean progress bar ONLY),
-// Emotion Portrait Swapping, zero Auto-Next, zero n/n counter, zero helper text clutter.
+// Unified Bilingual Dialogue & Voice-Over Engine
+// Reads runtime public/assets/dialogue.json edited via Sound Master Studio, displays expression portraits & moods,
+// plays recorded VO per line with smooth ~150ms fade-out on skip/advance, and falls back to dialogue_type SFX when vo.file is null.
 
 export const DIALOGUE_SCRIPTS = {
   opening: [
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
+      mood: 'Vigilant & Tense',
       emotion: 'serious',
-      text: 'The night air smells sharp with ash and iron... Wisteria lines the lower ridge, trapping every demon inside Mount Fujikasane.',
+      text: 'The wisteria blossoms end at this ridge... From here up the summit of Mount Fujikasane, demons prowl freely until dawn.',
     },
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
+      mood: 'Focused',
       emotion: 'neutral',
-      text: 'Final Selection begins now. I have to endure until sunrise breaks at 06:00 and keep my breathing steady in the dark.',
+      text: 'Total Concentration... Steady my lungs, quiet my footsteps, and remember every training drill Master Urokodaki gave me.',
     },
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
+      mood: 'Determined',
       emotion: 'determined_smile',
-      text: 'Watch their stance, deflect their strikes, and follow the red thread when they leave an opening. I will not fall here.',
+      text: 'Wait for me, Nezuko. I will live through this night and see morning light again.',
     },
   ],
   camp_warning: [
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
+      mood: 'Urgent & Worried',
       emotion: 'panic_worried',
-      text: "I can't stay for a long time, or the demons will find me.",
+      text: 'I cannot linger inside a shelter for too long—if I stay still, the demons circling outside will pinpoint my scent.',
     },
   ],
   teoni: [
     {
       speaker: 'teoni',
-      speakerName: 'Teoni, the Hand Demon',
-      emotion: 'menacing',
-      text: 'Hehehe... another little fox cub carrying Urokodaki\'s scent. Nearly fifty years trapped in this forest, and still he sends me fresh prey.',
+      speakerName: 'Teoni',
+      mood: 'Sadistic & Mocking',
+      emotion: 'neutral',
+      text: 'Hehehehe... Another little fox cub reeking of Sakonji Urokodaki\'s Water Breathing. Forty-seven years trapped inside this wisteria cage, and he still sends me fresh snacks!',
     },
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'shocked_heavy',
-      text: 'Dozens of grotesque arms coiled around his body! The stench of blood on this demon is overwhelming...',
+      mood: 'Furious Resolve',
+      emotion: 'angry',
+      text: 'Silence! Water Breathing, First Form—my blade will cleave straight through your thickened neck and finally let their souls rest!',
     },
+  ],
+  teoni_phase2: [
     {
       speaker: 'teoni',
-      speakerName: 'Teoni, the Hand Demon',
-      emotion: 'enraged',
-      text: 'Your blade will snap against my neck just like all thirteen of his other students! Come closer so I can crush you!',
+      speakerName: 'Teoni',
+      mood: 'Enraged',
+      emotion: 'neutral',
+      text: 'Grrrraaagh!! Damn that old man Urokodaki—chaining me in the dark while the years rotted away! I will crush every bone in your body before dawn touches this peak!',
     },
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
-      emotion: 'angry',
-      text: 'No more! Total Concentration—I will sever your neck and avenge every disciple who fell on Mount Fujikasane!',
+      mood: 'Shocked & Braced',
+      emotion: 'shocked_panic',
+      text: 'A massive surge of violet miasma is tearing out of him! Keep my blade low, watch his arms, and never let the Opening Thread slip!',
     },
   ],
   victory: [
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
+      mood: 'Exhausted & Solemn',
       emotion: 'exhausted_sleepy',
-      text: 'The heavy scent of malice is fading... Teoni has finally crumbled into ash.',
+      text: 'The scent of blood and hatred has vanished into ashes... Sabito, Makomo, everyone—it is finally over.',
     },
     {
       speaker: 'tanjiro',
       speakerName: 'Tanjiro Kamado',
+      mood: 'Relieved & Warm',
       emotion: 'smile_soft',
-      text: 'Golden sunlight is pouring through the wisteria canopy. Dawn has arrived—I survived Final Selection.',
+      text: 'Golden morning light is spilling over the wisteria trees. Dawn is here—I survived Mount Fujikasane.',
     },
   ],
+};
+
+const SCENE_ALIASES = {
+  opening: 'opening',
+  exploration: 'exploration',
+  camp_warning: 'exploration',
+  boss_intro: 'boss_intro',
+  teoni: 'boss_intro',
+  boss_phase2: 'boss_phase2',
+  teoni_phase2: 'boss_phase2',
+  victory: 'victory',
 };
 
 const CHARS_PER_SEC = 42;
@@ -83,11 +106,16 @@ export class DialogueEngine {
     this.onStart = callbacks.onStart || (() => {});
     this.onComplete = callbacks.onComplete || (() => {});
 
+    this.manifest = null;
+    this.expressionsByKey = new Map();
+    this.linesByScene = new Map();
+
     this.active = false;
     this.lines = [];
     this.lineIndex = 0;
     this.charFloat = 0;
     this.lineFinished = false;
+    this.hasActiveVo = false;
 
     // Hold-click (>= 0.6s) skip tracking (clean progress bar ONLY — no text label!)
     this.holding = false;
@@ -98,6 +126,64 @@ export class DialogueEngine {
     this.lastTs = 0;
 
     this.el = {};
+  }
+
+  async initManifest() {
+    try {
+      const resp = await fetch('assets/dialogue.json', { cache: 'no-cache' });
+      if (!resp.ok) return false;
+      const doc = await resp.json();
+      if (!doc || !Array.isArray(doc.lines)) return false;
+
+      this.manifest = doc;
+      this.expressionsByKey.clear();
+      if (Array.isArray(doc.expressions)) {
+        for (const ex of doc.expressions) {
+          if (ex && ex.key) {
+            this.expressionsByKey.set(ex.key, ex);
+          }
+        }
+      }
+
+      this.linesByScene.clear();
+      for (const raw of doc.lines) {
+        if (!raw || !raw.scene) continue;
+        const scene = String(raw.scene);
+        if (!this.linesByScene.has(scene)) this.linesByScene.set(scene, []);
+        this.linesByScene.get(scene).push(raw);
+      }
+      for (const arr of this.linesByScene.values()) {
+        arr.sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0));
+      }
+
+      if (this.sound && typeof this.sound.registerDialogueVoFiles === 'function') {
+        this.sound.registerDialogueVoFiles(doc);
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  resolveLines(scriptKeyOrLines) {
+    if (Array.isArray(scriptKeyOrLines)) return scriptKeyOrLines;
+    if (typeof scriptKeyOrLines !== 'string') return [];
+
+    const canonicalScene = SCENE_ALIASES[scriptKeyOrLines] || scriptKeyOrLines;
+    if (this.linesByScene.has(canonicalScene)) {
+      return this.linesByScene.get(canonicalScene);
+    }
+    return DIALOGUE_SCRIPTS[scriptKeyOrLines] || [];
+  }
+
+  resolvePortraitUrl(line) {
+    if (line?.expression && this.expressionsByKey.has(line.expression)) {
+      const expr = this.expressionsByKey.get(line.expression);
+      if (expr?.imagePath) return expr.imagePath;
+    }
+    const speakerSlug = String(line?.speaker || '').toLowerCase().includes('teoni') ? 'teoni' : 'tanjiro';
+    const emotion = line?.emotion || line?.expression || 'serious';
+    return this.assets.getPortraitUrl(speakerSlug, emotion);
   }
 
   mount(domMap) {
@@ -147,9 +233,7 @@ export class DialogueEngine {
   }
 
   start(scriptKeyOrLines, onDone = null) {
-    const lines = typeof scriptKeyOrLines === 'string'
-      ? DIALOGUE_SCRIPTS[scriptKeyOrLines]
-      : scriptKeyOrLines;
+    const lines = this.resolveLines(scriptKeyOrLines);
     if (!lines || lines.length === 0) {
       if (onDone) onDone();
       return;
@@ -176,17 +260,35 @@ export class DialogueEngine {
     this.lastBlipChar = -1;
 
     const line = this.lines[idx];
-    this.el.speaker.textContent = (line.speakerName || line.speaker).toUpperCase();
-    this.el.speaker.style.color = line.speaker === 'teoni' ? '#ff5470' : '#ffffff';
+    const displayName = line.speakerName || line.speaker || 'Tanjiro Kamado';
+    const isTeoni = displayName.toLowerCase().includes('teoni');
+
+    this.el.speaker.textContent = displayName.toUpperCase();
+    this.el.speaker.style.color = isTeoni ? '#ff5470' : '#ffffff';
+
+    if (this.el.mood) {
+      const moodStr = String(line.mood || '').trim();
+      this.el.mood.textContent = moodStr;
+      this.el.mood.classList.toggle('hidden', !moodStr);
+    }
+
     this.el.text.textContent = '';
     if (this.el.nextHint) {
       this.el.nextHint.classList.add('hidden');
     }
 
-    const url = this.assets.getPortraitUrl(line.speaker, line.emotion);
+    const url = this.resolvePortraitUrl(line);
     this.el.portrait.src = url;
-    this.el.portrait.alt = line.speakerName || line.speaker;
+    this.el.portrait.alt = displayName;
     this.updateSkipProgress(0);
+
+    const hasVo = Boolean(line.vo && line.vo.file);
+    this.hasActiveVo = hasVo;
+    if (hasVo && typeof this.sound.playDialogueVo === 'function') {
+      this.sound.playDialogueVo(line.vo);
+    } else if (typeof this.sound.stopDialogueVo === 'function') {
+      this.sound.stopDialogueVo(150);
+    }
   }
 
   startHold() {
@@ -203,8 +305,9 @@ export class DialogueEngine {
     if (skipped) return;
 
     // 1st Click finishes typewriter immediately; 2nd Click advances to next line
+    const line = this.lines[this.lineIndex];
+    const fullText = String(line?.text_en ?? line?.text ?? '');
     if (!this.lineFinished) {
-      const fullText = this.lines[this.lineIndex].text;
       this.charFloat = fullText.length;
       this.el.text.textContent = fullText;
       this.lineFinished = true;
@@ -234,8 +337,12 @@ export class DialogueEngine {
     this.active = false;
     this.holding = false;
     this.holdTime = 0;
+    this.hasActiveVo = false;
     this.stopLoop();
     this.updateSkipProgress(0);
+    if (typeof this.sound.stopDialogueVo === 'function') {
+      this.sound.stopDialogueVo(150);
+    }
     this.el.backdrop.classList.add('hidden');
     const cb = this.onDoneOnce;
     this.onDoneOnce = null;
@@ -282,14 +389,16 @@ export class DialogueEngine {
       }
     }
 
-    const fullText = this.lines[this.lineIndex].text;
+    const line = this.lines[this.lineIndex];
+    const fullText = String(line?.text_en ?? line?.text ?? '');
     if (!this.lineFinished) {
       this.charFloat = Math.min(fullText.length, this.charFloat + CHARS_PER_SEC * dt);
       const count = Math.floor(this.charFloat);
       if (count !== this.lastBlipChar) {
         this.el.text.textContent = fullText.slice(0, count);
-        if (count > 0 && count % 5 === 0 && fullText[count - 1] !== ' ') {
-          this.sound.play('ui_focus');
+        // Only play synthetic typewriter SFX when this line has NO recorded Voice-Over audio!
+        if (!this.hasActiveVo && count > 0 && count % 5 === 0 && fullText[count - 1] !== ' ') {
+          this.sound.play('dialogue_type');
         }
         this.lastBlipChar = count;
       }

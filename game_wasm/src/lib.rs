@@ -769,6 +769,12 @@ struct RenderState {
     // Combat, Execution, Struggle, Stealth & Boss
     exec_stage: u8,
     died_during_boss: bool,
+    death_timer: f32,
+    death_hit_dir_x: f32,
+    death_hit_dir_y: f32,
+    teoni_defeated: bool,
+    teoni_phase2_dialogue_pending: bool,
+    teoni_phase2_transforming: bool,
     struggle: StruggleState,
     stealth_thread: StealthThread,
     boss: Option<BossRenderInfo>,
@@ -1829,7 +1835,13 @@ pub struct GameEngine {
     anti_camp_waves: u32,
     teoni_spawned: bool,
     teoni_defeated: bool,
+    teoni_phase2_dialogue_pending: bool,
+    teoni_phase2_transform_timer: f32,
+    teoni_phase2_shockwave_done: bool,
+    demon_groan_cd: f32,
     died_during_boss: bool,
+    death_timer: f32,
+    death_hit_dir: Vec2,
     boss_banner: f32,
 
     // Progression & SQLite stats
@@ -2071,7 +2083,13 @@ impl GameEngine {
             anti_camp_waves: 0,
             teoni_spawned: false,
             teoni_defeated: false,
+            teoni_phase2_dialogue_pending: false,
+            teoni_phase2_transform_timer: 0.0,
+            teoni_phase2_shockwave_done: false,
+            demon_groan_cd: 2.5,
             died_during_boss: false,
+            death_timer: 0.0,
+            death_hit_dir: Vec2::new(1.0, 0.0),
             boss_banner: 0.0,
             spotted: false,
             spotted_count: 0,
@@ -2198,7 +2216,12 @@ impl GameEngine {
                 .collect();
             self.battle_logs = data.battle_logs;
 
-            if let Ok(parsed_stats) = serde_json::from_str::<PlayerStats>(&data.stats_json) {
+            if let Ok(mut parsed_stats) = serde_json::from_str::<PlayerStats>(&data.stats_json) {
+                parsed_stats.olfactory = parsed_stats.olfactory.min(100);
+                parsed_stats.swordsmanship = parsed_stats.swordsmanship.min(100);
+                parsed_stats.concentration = parsed_stats.concentration.min(100);
+                parsed_stats.agility = parsed_stats.agility.min(100);
+                parsed_stats.willpower = parsed_stats.willpower.min(100);
                 self.stats = parsed_stats;
             }
             if let Ok(parsed_skills) = serde_json::from_str::<SkillLoadout>(&data.skills_json) {
@@ -2980,6 +3003,14 @@ impl GameEngine {
         self.anti_camp_waves = 0;
         self.teoni_spawned = false;
         self.teoni_defeated = false;
+        self.teoni_phase2_dialogue_pending = false;
+        self.teoni_phase2_transform_timer = 0.0;
+        self.teoni_phase2_shockwave_done = false;
+        self.demon_groan_cd = 2.5;
+        self.died_during_boss = false;
+        self.death_timer = 0.0;
+        self.death_hit_dir = Vec2::new(1.0, 0.0);
+        self.iframe_timer = 0.0;
         self.died_during_boss = false;
         self.boss_banner = 0.0;
         self.talisman_quest_active = false;
@@ -3365,7 +3396,7 @@ impl GameEngine {
         self.cd_dash = (0.62 * self.cdr_mult()).max(0.32);
         self.iframe_timer = self
             .iframe_timer
-            .max(0.24 + self.stats.agility as f32 * 0.015);
+            .max(0.24 + self.stats.agility as f32 * 0.0025);
         self.pending_sfx.push("dodge".to_string());
 
         // Tanjiro haori palette dash particles (NO hardcoded blue, NO evade ULT gain!)
@@ -3440,21 +3471,52 @@ impl GameEngine {
         }
     }
 
+    pub fn start_teoni_phase2_transform(&mut self) {
+        self.teoni_phase2_dialogue_pending = false;
+        self.teoni_phase2_transform_timer = 1.35;
+        self.teoni_phase2_shockwave_done = false;
+        if let Some(t) = self.demons.iter().find(|d| d.kind == DEMON_TEONI) {
+            self.cam_focus = t.pos;
+        }
+    }
+
     pub fn allocate_stat(&mut self, stat_idx: u8) -> bool {
+        const STAT_CAP: u32 = 100;
         if self.stat_points == 0 {
             return false;
         }
         match stat_idx {
-            0 => self.stats.olfactory += 1,
-            1 => self.stats.swordsmanship += 1,
-            2 => {
-                self.stats.concentration += 1;
-                self.sp = (self.sp + 15.0).min(self.max_sp());
+            0 => {
+                if self.stats.olfactory >= STAT_CAP {
+                    return false;
+                }
+                self.stats.olfactory += 1;
             }
-            3 => self.stats.agility += 1,
+            1 => {
+                if self.stats.swordsmanship >= STAT_CAP {
+                    return false;
+                }
+                self.stats.swordsmanship += 1;
+            }
+            2 => {
+                if self.stats.concentration >= STAT_CAP {
+                    return false;
+                }
+                self.stats.concentration += 1;
+                self.sp = (self.sp + 3.0).min(self.max_sp());
+            }
+            3 => {
+                if self.stats.agility >= STAT_CAP {
+                    return false;
+                }
+                self.stats.agility += 1;
+            }
             4 => {
+                if self.stats.willpower >= STAT_CAP {
+                    return false;
+                }
                 self.stats.willpower += 1;
-                self.hp = (self.hp + 18.0).min(self.max_hp());
+                self.hp = (self.hp + 4.5).min(self.max_hp());
             }
             _ => return false,
         }
@@ -3464,7 +3526,8 @@ impl GameEngine {
     }
 
     pub fn unlock_skill(&mut self, skill_id: u8) -> bool {
-        if !(1..=8).contains(&skill_id) || self.skill_points == 0 {
+        let cost = if is_ultimate_skill(skill_id) { 5 } else { 3 };
+        if !(1..=8).contains(&skill_id) || self.skill_points < cost {
             return false;
         }
         if self.skills.unlocked.contains(&skill_id) {
@@ -3475,7 +3538,7 @@ impl GameEngine {
                 return false;
             }
         }
-        self.skill_points -= 1;
+        self.skill_points -= cost;
         self.skills.unlocked.push(skill_id);
         self.skills.unlocked.sort();
         self.skills.levels.insert(skill_id, 1);
@@ -3498,17 +3561,20 @@ impl GameEngine {
     /// Global passive Ultimate Duration node (ID 9) removed per Section 4.4 — upgrading Skill 7 or Skill 8
     /// directly increases ONLY that specific Ultimate's duration and power!
     pub fn upgrade_skill(&mut self, skill_id: u8) -> bool {
-        if self.skill_points == 0 {
-            return false;
-        }
         if !(1..=8).contains(&skill_id) || !self.skills.unlocked.contains(&skill_id) {
             return false;
         }
-        let cur = self.skill_level(skill_id);
-        if cur >= 5 {
+        let is_ult = is_ultimate_skill(skill_id);
+        let cost = if is_ult { 2 } else { 1 };
+        let max_lv = if is_ult { 10 } else { 20 };
+        if self.skill_points < cost {
             return false;
         }
-        self.skill_points -= 1;
+        let cur = self.skill_level(skill_id);
+        if cur >= max_lv {
+            return false;
+        }
+        self.skill_points -= cost;
         self.skills.levels.insert(skill_id, cur + 1);
         self.pending_sfx.push("ui_upgrade".to_string());
         true
@@ -3594,8 +3660,14 @@ impl GameEngine {
         }
 
         let in_exec = self.exec_state.stage != EXEC_NONE;
+        let in_death = self.stage_status == 2;
+        let in_phase2_seq = self.teoni_phase2_transform_timer > 0.0;
         // Phase 2.2: Slight default camera zoom-in (1.15x) so Tanjiro's animations, 2x trees & buildings shine!
-        let target_zoom = if in_exec {
+        let target_zoom = if in_death {
+            1.56
+        } else if in_phase2_seq {
+            1.36
+        } else if in_exec {
             if self.exec_state.stage == EXEC_SLEB { 1.36 } else { 1.32 }
         } else if self.cinematic_timer > 0.0 || self.struggle.active || self.focused_sense_active {
             1.32
@@ -3604,18 +3676,22 @@ impl GameEngine {
         } else {
             1.15
         };
-        let target_grade = if in_exec || self.cinematic_timer > 0.0 || self.struggle.active {
+        let target_grade = if in_death || in_exec || in_phase2_seq || self.cinematic_timer > 0.0 || self.struggle.active {
             1.0
         } else if self.stealth_prox_smooth > 0.005 {
             0.55 * self.stealth_prox_smooth
         } else {
             0.0
         };
-        let zoom_alpha = 1.0 - (-6.8 * real_dt).exp();
+        let zoom_alpha = 1.0 - (-(if in_death { 3.2 } else { 6.8 }) * real_dt).exp();
         self.cam_zoom += (target_zoom - self.cam_zoom) * zoom_alpha;
         self.cinematic_grade += (target_grade - self.cinematic_grade) * zoom_alpha;
 
-        let target_time_scale = if in_exec {
+        let target_time_scale = if in_death {
+            0.28
+        } else if in_phase2_seq {
+            0.42
+        } else if in_exec {
             match self.exec_state.stage {
                 EXEC_LEAD_IN => 0.45,
                 EXEC_SLEB => 0.22,
@@ -3648,7 +3724,88 @@ impl GameEngine {
         }
 
         if self.stage_status != 0 {
+            if self.stage_status == 2 {
+                self.death_timer += real_dt;
+                self.cam_focus = self.player_pos;
+                self.cam_focus_weight = (self.cam_focus_weight + real_dt * 3.5).min(1.0);
+                self.update_vfx(real_dt * 0.28);
+                self.update_camera(real_dt);
+            } else {
+                self.update_vfx(real_dt);
+            }
+            self.attack_just_pressed = false;
+            self.heavy_just_pressed = false;
+            self.guard_just_pressed = false;
+            return;
+        }
+
+        // Dramatic Teoni Phase 2 Transformation Sequence (violent tremble -> purple aura shockwave!)
+        if self.teoni_phase2_transform_timer > 0.0 {
+            self.teoni_phase2_transform_timer = (self.teoni_phase2_transform_timer - real_dt).max(0.0);
+            self.cam_focus_weight = (self.cam_focus_weight + real_dt * 5.0).min(1.0);
+            let refill_frac = (1.0 - self.teoni_phase2_transform_timer / 1.35).clamp(0.0, 1.0);
+            if let Some(t) = self.demons.iter_mut().find(|d| d.kind == DEMON_TEONI) {
+                t.hp = t.max_hp * refill_frac;
+            }
+            if let Some(t_pos) = self.demons.iter().find(|d| d.kind == DEMON_TEONI).map(|d| d.pos) {
+                self.cam_focus = t_pos;
+                if self.teoni_phase2_transform_timer > 0.58 {
+                    // Building violent tremor + gathering purple miasma wisps
+                    self.screen_shake = self.screen_shake.max(2.6);
+                    if self.rng.next_f32() < 0.7 {
+                        let a = self.rng.range(0.0, PI * 2.0);
+                        let r = self.rng.range(18.0, 44.0);
+                        self.particles.push(Particle {
+                            pos: t_pos.add(Vec2::new(a.cos() * r, a.sin() * r)),
+                            vel: Vec2::new(-a.cos() * 48.0, -a.sin() * 48.0 - 18.0),
+                            size: 2.4,
+                            color: [178, 72, 245, 245],
+                            emissive: true,
+                            life: 0.32,
+                            max_life: 0.32,
+                            kind: 3,
+                        });
+                    }
+                } else if !self.teoni_phase2_shockwave_done {
+                    // Unleash massive purple aura shockwave + Teoni roar!
+                    self.teoni_phase2_shockwave_done = true;
+                    self.screen_shake = self.screen_shake.max(9.2);
+                    self.hit_flash = self.hit_flash.max(0.16);
+                    self.pending_sfx.push("teoni_roar".to_string());
+                    for (ri, max_r) in [(0, 148.0), (1, 108.0), (2, 74.0)] {
+                        self.rings.push(RingVfx {
+                            pos: t_pos,
+                            radius: 10.0 + ri as f32 * 6.0,
+                            max_radius: max_r,
+                            color: if ri == 0 { [186, 62, 255, 255] } else { [130, 32, 210, 245] },
+                            life: 0.55 - ri as f32 * 0.06,
+                            max_life: 0.55 - ri as f32 * 0.06,
+                        });
+                    }
+                    for k in 0..48 {
+                        let a = (k as f32 / 48.0) * PI * 2.0 + self.rng.range(-0.08, 0.08);
+                        let spd = self.rng.range(75.0, 225.0);
+                        self.particles.push(Particle {
+                            pos: t_pos,
+                            vel: Vec2::new(a.cos() * spd, a.sin() * spd),
+                            size: if k % 3 == 0 { 3.2 } else { 2.4 },
+                            color: if k % 4 == 0 {
+                                [238, 178, 255, 255]
+                            } else if k % 2 == 0 {
+                                [178, 62, 255, 255]
+                            } else {
+                                [112, 28, 188, 245]
+                            },
+                            emissive: true,
+                            life: 0.55,
+                            max_life: 0.55,
+                            kind: if k % 3 == 0 { 1 } else { 3 },
+                        });
+                    }
+                }
+            }
             self.update_vfx(real_dt);
+            self.update_camera(real_dt);
             self.attack_just_pressed = false;
             self.heavy_just_pressed = false;
             self.guard_just_pressed = false;
@@ -3773,7 +3930,8 @@ impl GameEngine {
         }
 
         // Deliberate, slower SP regeneration (Section 2.2)
-        let sp_regen = 5.5 + self.stats.concentration as f32 * 1.1;
+        self.demon_groan_cd = (self.demon_groan_cd - dt).max(0.0);
+        let sp_regen = 5.5 + self.stats.concentration as f32 * 0.055;
         self.sp = (self.sp + sp_regen * dt).min(self.max_sp());
 
         // Strict Passive Posture Recovery with 5.0-second Delay (Section 2.2):
@@ -3792,7 +3950,7 @@ impl GameEngine {
         } else {
             self.posture_regen_delay = (self.posture_regen_delay - dt).max(0.0);
             if self.posture_regen_delay <= 0.0 {
-                self.posture = (self.posture + 0.65 * dt).min(10.0);
+                self.posture = (self.posture + 0.85 * dt).min(10.0);
             }
         }
 
@@ -3936,7 +4094,7 @@ impl GameEngine {
         } else {
             (0.0, 0.0)
         };
-        let olf_radius = 220.0 + self.stats.olfactory as f32 * 40.0;
+        let olf_radius = 210.0;
         let mut scents = Vec::new();
         let mut nearest_dist = f32::MAX;
         let mut nearest_dot = 0.0;
@@ -3951,7 +4109,7 @@ impl GameEngine {
         let mut minimap_enemies = Vec::new();
         let mut lights = Vec::with_capacity(20);
 
-        // Brief bright yellow WebGL2 dynamic point-light flashes on Player OR Enemy Parry (casting instant shadows!)
+        // Subtle toned-down warm amber WebGL2 point-light flash on Parry (not blinding!)
         for pf in &self.parry_flashes {
             if lights.len() >= 18 {
                 break;
@@ -3960,11 +4118,11 @@ impl GameEngine {
             lights.push(LightEmit {
                 x: pf.pos.x,
                 y: pf.pos.y - 6.0,
-                radius: 175.0 * (0.75 + 0.35 * frac),
-                r: 1.0,
-                g: 0.88,
-                b: 0.30,
-                intensity: 2.35 * frac,
+                radius: 122.0 * (0.75 + 0.25 * frac),
+                r: 0.90,
+                g: 0.70,
+                b: 0.22,
+                intensity: 1.05 * frac,
             });
         }
 
@@ -4094,11 +4252,7 @@ impl GameEngine {
             if d.kind == DEMON_TEONI {
                 boss_info = Some(BossRenderInfo {
                     id: d.id,
-                    name: if d.teoni_phase >= 2 {
-                        "TEONI — ENRAGED HAND DEMON (PHASE II)".to_string()
-                    } else {
-                        "TEONI — THE HAND DEMON".to_string()
-                    },
+                    name: "Teoni".to_string(),
                     phase: d.teoni_phase,
                     hp: d.hp,
                     max_hp: d.max_hp,
@@ -4169,10 +4323,19 @@ impl GameEngine {
                 0
             };
 
-            // Animated Purple Power-Gap Threat Aura (Section 2.3): scales smoothly with demon vs player stat gap!
+            // Animated Purple Power-Gap Threat Aura: Teoni Phase 2 locks to maximum 1.0 after shockwave!
             let d_power = d.atk + d.def + d.agi;
-            let threat_aura = ((d_power - p_power) / (p_power * 0.65)).clamp(0.0, 1.0);
-            let (vib_x, vib_y) = if self.exec_state.stage == EXEC_SLEB && self.exec_state.demon_id == d.id {
+            let threat_aura = if d.kind == DEMON_TEONI && d.teoni_phase >= 2 && self.teoni_phase2_shockwave_done {
+                1.0
+            } else {
+                ((d_power - p_power) / (p_power * 0.65)).clamp(0.0, 1.0)
+            };
+            let (vib_x, vib_y) = if d.kind == DEMON_TEONI && self.teoni_phase2_transform_timer > 0.55 {
+                (
+                    (self.elapsed * 185.0).cos() * 2.8,
+                    (self.elapsed * 210.0).sin() * 2.4,
+                )
+            } else if self.exec_state.stage == EXEC_SLEB && self.exec_state.demon_id == d.id {
                 (
                     (self.elapsed * 155.0).cos() * 1.6,
                     (self.elapsed * 185.0).sin() * 1.4,
@@ -4342,6 +4505,12 @@ impl GameEngine {
             is_spotted: self.spotted,
             exec_stage: self.exec_state.stage,
             died_during_boss: self.died_during_boss,
+            death_timer: self.death_timer,
+            death_hit_dir_x: self.death_hit_dir.x,
+            death_hit_dir_y: self.death_hit_dir.y,
+            teoni_defeated: self.teoni_defeated,
+            teoni_phase2_dialogue_pending: self.teoni_phase2_dialogue_pending,
+            teoni_phase2_transforming: self.teoni_phase2_transform_timer > 0.0,
             struggle: self.struggle.clone(),
             stealth_thread: self.stealth_thread.clone(),
             boss: boss_info,
@@ -4464,7 +4633,7 @@ impl GameEngine {
 // ==========================================
 impl GameEngine {
     fn player_atk(&self) -> f32 {
-        let base = 12.0 + self.stats.swordsmanship as f32 * 3.0;
+        let base = 10.0 + self.stats.swordsmanship as f32 * 0.65;
         if self.hinokami_timer > 0.0 {
             base * 1.45
         } else {
@@ -4473,16 +4642,17 @@ impl GameEngine {
     }
 
     fn player_def(&self) -> f32 {
-        10.0 + self.stats.willpower as f32 * 2.5
+        10.0 + self.stats.willpower as f32 * 0.65
     }
 
     fn player_agi(&self) -> f32 {
-        12.0 + self.stats.agility as f32 * 3.0
+        12.0 + self.stats.agility as f32 * 0.75
     }
 
     fn skill_level(&self, skill_id: u8) -> u8 {
+        let max_lv = if is_ultimate_skill(skill_id) { 10 } else { 20 };
         if let Some(&lv) = self.skills.levels.get(&skill_id) {
-            lv.clamp(1, 5)
+            lv.clamp(1, max_lv)
         } else if self.skills.unlocked.contains(&skill_id) {
             1
         } else {
@@ -4492,29 +4662,30 @@ impl GameEngine {
 
     fn skill_level_dmg_mult(&self, skill_id: u8) -> f32 {
         let lv = self.skill_level(skill_id).max(1);
-        1.0 + (lv - 1) as f32 * 0.16
+        let step = if is_ultimate_skill(skill_id) { 0.08 } else { 0.04 };
+        1.0 + (lv - 1) as f32 * step
     }
 
     fn skill_sp_cost_for(&self, skill_id: u8) -> f32 {
         let lv = self.skill_level(skill_id).max(1);
-        (skill_sp_cost(skill_id) - (lv - 1) as f32 * 1.5).max(10.0)
+        (skill_sp_cost(skill_id) - (lv - 1) as f32 * 0.5).max(10.0)
     }
 
     fn skill_cd_for(&self, skill_id: u8) -> f32 {
         let lv = self.skill_level(skill_id).max(1);
-        let lv_cdr = (1.0 - (lv - 1) as f32 * 0.07).max(0.72);
+        let lv_cdr = (1.0 - (lv - 1) as f32 * 0.015).max(0.70);
         (skill_base_cd(skill_id) * lv_cdr * self.cdr_mult()).max(1.2)
     }
 
     // Per-Ultimate duration upgrades ONLY (Section 4.4 — global Breath Endurance passive removed!)
     fn hinokami_duration(&self) -> f32 {
         let lv = self.skill_level(8).max(1);
-        8.0 + (lv - 1) as f32 * 2.0
+        8.0 + (lv - 1) as f32 * 0.90
     }
 
     fn constant_flux_duration(&self) -> f32 {
         let lv = self.skill_level(7).max(1);
-        5.0 + (lv - 1) as f32 * 1.4
+        5.0 + (lv - 1) as f32 * 0.65
     }
 
     fn skill_effective_atk(&self, skill_id: u8) -> f32 {
@@ -4527,11 +4698,11 @@ impl GameEngine {
     }
 
     fn max_hp(&self) -> f32 {
-        100.0 + self.stats.willpower as f32 * 18.0
+        100.0 + self.stats.willpower as f32 * 4.5
     }
 
     fn max_sp(&self) -> f32 {
-        100.0 + self.stats.concentration as f32 * 15.0
+        100.0 + self.stats.concentration as f32 * 1.0
     }
 
     fn move_speed(&self) -> f32 {
@@ -4546,24 +4717,24 @@ impl GameEngine {
     }
 
     fn base_slash_damage(&self) -> f32 {
-        24.0 + self.stats.swordsmanship as f32 * 5.0
+        20.0 + self.stats.swordsmanship as f32 * 0.30
     }
 
     fn skill_damage_mult(&self) -> f32 {
-        1.0 + self.stats.swordsmanship as f32 * 0.11
+        1.0
     }
 
     fn cdr_mult(&self) -> f32 {
-        (1.0 / (1.0 + self.stats.concentration as f32 * 0.055)).max(0.65)
+        (1.0 / (1.0 + self.stats.concentration as f32 * 0.012)).max(0.50)
     }
 
     #[allow(dead_code)]
     fn attack_speed_mult(&self) -> f32 {
-        1.0 + self.stats.agility as f32 * 0.075
+        1.0 + self.stats.agility as f32 * 0.01
     }
 
     fn crit_chance(&self) -> f32 {
-        (0.10 + self.stats.olfactory as f32 * 0.04).min(0.65)
+        (0.10 + self.stats.olfactory as f32 * 0.003).min(0.40)
     }
 
     fn exp_to_next_level(&self) -> u32 {
@@ -4571,7 +4742,7 @@ impl GameEngine {
     }
 
     fn add_ult(&mut self, amount: f32) {
-        let mult = 1.0 + self.stats.willpower as f32 * 0.12;
+        let mult = 1.0 + self.stats.willpower as f32 * 0.015;
         self.ult = (self.ult + amount * mult).min(100.0);
     }
 
@@ -5195,7 +5366,7 @@ impl GameEngine {
             self.player_vel = self.water_wheel_dir.scale(310.0);
         } else if self.dash_timer > 0.0 {
             self.dash_timer = (self.dash_timer - dt).max(0.0);
-            let dash_speed = 275.0 + self.stats.agility as f32 * 14.0;
+            let dash_speed = 275.0;
             self.player_vel = self.dash_dir.scale(dash_speed);
             if self.rng.next_f32() < 0.72 {
                 let col = self.tanjiro_palette_color();
@@ -5372,8 +5543,8 @@ impl GameEngine {
             self.stealth_thread.gold_timer = 0.0;
             return;
         }
-        let corridor_width = 20.0 + self.stats.olfactory as f32 * 2.5;
-        let sense_range = 135.0 + self.stats.olfactory as f32 * 14.0;
+        let corridor_width = 20.0 + self.stats.olfactory as f32 * 0.40;
+        let sense_range = 135.0 + self.stats.olfactory as f32 * 2.2;
 
         // Validate currently active Stealth Red-to-Gold Thread (Section 2.5)
         if self.stealth_thread.active {
@@ -5464,7 +5635,7 @@ impl GameEngine {
                     self.demons[idx].attack_hit_applied = false;
                     self.demons[idx].attack_posture_mult = 1.0;
                     self.spotted_count += 1;
-                    self.pending_sfx.push("stealth_snap".to_string());
+                    self.pending_sfx.push("stealth_thread_snap".to_string());
                     self.pending_sfx.push("alert".to_string());
                     return;
                 }
@@ -5487,7 +5658,7 @@ impl GameEngine {
                     self.demons[idx].alert_timer = 1.6;
                     self.demons[idx].ai_state = AI_CHASE;
                     self.spotted_count += 1;
-                    self.pending_sfx.push("stealth_snap".to_string());
+                    self.pending_sfx.push("stealth_thread_snap".to_string());
                     self.pending_sfx.push("alert".to_string());
                     for _ in 0..10 {
                         let a = self.rng.range(0.0, PI * 2.0);
@@ -5843,7 +6014,7 @@ impl GameEngine {
                 if self.wall_blocks_segment(self.player_pos, self.demons[idx].pos).is_none() {
                     self.cancel_stealth_thread();
                     self.pending_attack = None;
-                    self.start_execution_choreography(idx, None, 0, 1.0);
+                    self.trigger_execution(idx, self.player_atk(), self.base_slash_damage(), false, 0);
                     return;
                 }
             }
@@ -5966,7 +6137,7 @@ impl GameEngine {
         d.iframe_timer = 0.0;
         d.counter_pending = false;
         d.combo_hits_left = 0;
-        self.pending_sfx.push("posture_break".to_string());
+        self.pending_sfx.push("posture_break_enemy".to_string());
         // NO expanding red ring and NO floating arcade callout words (Section 2.5)!
     }
 
@@ -6179,17 +6350,39 @@ impl GameEngine {
                         }
                         Some(win_dmg) => {
                             self.demons[idx].hp -= win_dmg;
-                            self.demons[idx].posture = 5.0;
+                            if self.demons[idx].kind == DEMON_TEONI {
+                                self.demons[idx].max_posture =
+                                    (self.demons[idx].max_posture + 1.0).min(20.0);
+                                self.demons[idx].posture = self.demons[idx].max_posture;
+                            } else {
+                                self.demons[idx].posture = 5.0;
+                            }
                             self.demons[idx].ai_state = AI_CHASE;
                             self.demons[idx].stun_timer = 0.0;
                             self.demons[idx].opening_thread_timer = 0.0;
                             win_dmg
                         }
                     };
-                    let exec_killed = self.demons[idx].hp <= 0.0;
+                    let mut exec_killed = self.demons[idx].hp <= 0.0;
                     let pre_hp = self.exec_state.pre_exec_hp;
                     let pre_max_hp = self.exec_state.pre_exec_max_hp;
                     let exec_kind = self.exec_state.target_kind;
+                    self.posture = (self.posture + 10.0 * 0.25).min(10.0);
+                    if exec_kind == DEMON_TEONI {
+                        let max_hp = self.max_hp();
+                        self.hp = (self.hp + max_hp * 0.10).min(max_hp);
+                        if self.demons[idx].teoni_phase == 1 && self.demons[idx].hp <= 0.0 {
+                            self.demons[idx].hp = 0.0;
+                            self.demons[idx].teoni_phase = 2;
+                            self.demons[idx].speed = 80.0;
+                            self.demons[idx].state_timer = 0.45;
+                            self.demons[idx].ai_state = AI_CHASE;
+                            self.demons[idx].teoni_attack = TEONI_ATK_NONE;
+                            self.teoni_phase2_dialogue_pending = true;
+                            self.teoni_phase2_shockwave_done = false;
+                            exec_killed = false;
+                        }
+                    }
                     self.demons[idx].last_hit_dir = dash_dir;
                     self.demons[idx].hurt_flash = 0.25;
                     self.push_text(
@@ -6241,9 +6434,9 @@ impl GameEngine {
         pre_exec_max_hp: f32,
     ) {
         let gain: u32 = if kind == DEMON_TEONI {
-            20 + (self.rng.next_u64() % 81) as u32 // 20..=100
+            10 + (self.rng.next_u64() % 41) as u32 // 10..=50
         } else {
-            5 + (self.rng.next_u64() % 16) as u32 // 5..=20
+            5 + (self.rng.next_u64() % 6) as u32 // 5..=10
         };
         self.will_power = (self.will_power + gain).min(1000);
         self.will_power_dirty = true;
@@ -6730,7 +6923,7 @@ impl GameEngine {
         self.attack_anim_elapsed = 0.0;
         self.attack_anim_duration = 0.0;
         self.screen_shake = self.screen_shake.max(5.5);
-        self.pending_sfx.push("posture_break".to_string());
+        self.pending_sfx.push("posture_break_player".to_string());
         // NO floating arcade callout words (Section 2.5)!
     }
 
@@ -6827,7 +7020,7 @@ impl GameEngine {
             self.focused_sense_active = false;
             self.focused_sense_interrupted = true;
         }
-        let reduction = (self.stats.willpower as f32 * 0.04).min(0.40);
+        let reduction = (self.stats.willpower as f32 * 0.0045).min(0.45);
         let taken = (raw_damage * (1.0 - reduction)).max(1.0);
         self.hp = (self.hp - taken).max(0.0);
         self.posture = (self.posture - 1.4).max(0.0);
@@ -6870,7 +7063,40 @@ impl GameEngine {
         if self.hp <= 0.0 {
             self.stage_status = 2;
             self.died_during_boss = self.teoni_spawned && !self.teoni_defeated;
-            self.pending_sfx.push("game_over".to_string());
+            self.death_timer = 0.0;
+            self.death_hit_dir = bdir;
+            self.cam_focus = self.player_pos;
+            self.screen_shake = self.screen_shake.max(7.2);
+            self.pending_sfx.push("blood_splatter".to_string());
+            self.pending_sfx.push("execution_slash".to_string());
+            // Expressive directional blood burst from neck separation + ground droplets!
+            for i in 0..22 {
+                let ang = bdir.y.atan2(bdir.x) + self.rng.range(-0.95, 0.95);
+                let spd = self.rng.range(45.0, 155.0);
+                self.particles.push(Particle {
+                    pos: self.player_pos.add(Vec2::new(0.0, -8.0)),
+                    vel: Vec2::new(ang.cos() * spd, ang.sin() * spd - self.rng.range(10.0, 42.0)),
+                    size: if i % 3 == 0 { 2.6 } else { 1.8 },
+                    color: if i % 4 == 0 { [235, 34, 52, 255] } else { [168, 16, 30, 245] },
+                    emissive: false,
+                    life: self.rng.range(0.45, 0.95),
+                    max_life: 0.95,
+                    kind: 2,
+                });
+            }
+            for i in 0..9 {
+                let ang = bdir.y.atan2(bdir.x) + self.rng.range(-0.85, 0.85);
+                let sd = Vec2::new(ang.cos(), ang.sin());
+                let bp = self.player_pos.add(sd.scale(self.rng.range(2.0, 26.0)));
+                self.pending_blood.push([
+                    bp.x,
+                    bp.y,
+                    sd.x,
+                    sd.y,
+                    if i < 3 { self.rng.range(14.0, 22.0) } else { self.rng.range(7.0, 13.0) },
+                    (self.rng.next_u64() % 4) as f32,
+                ]);
+            }
         }
     }
 
@@ -8148,7 +8374,7 @@ impl GameEngine {
         let (base_hp, base_atk, base_def, base_agi, base_speed, radius, base_damage, sight_range, sight_fov) = match kind {
             DEMON_SWIFT => (135.0, 12.0, 8.0, 20.0, 86.0, 7.5, 9.0, 136.0, 88.0),
             DEMON_BRUTE => (340.0, 18.0, 21.0, 8.0, 50.0, 10.5, 13.8, 116.0, 70.0),
-            DEMON_TEONI => (760.0, 17.0, 22.0, 15.0, 60.0, 15.5, 12.6, 320.0, 140.0),
+            DEMON_TEONI => (460.0, 17.0, 22.0, 15.0, 60.0, 15.5, 12.6, 320.0, 140.0),
             _ => (170.0, 11.0, 11.0, 11.0, 64.0, 8.0, 9.6, 124.0, 78.0),
         };
 
@@ -8327,9 +8553,7 @@ impl GameEngine {
         let mut new_slashes = Vec::new();
         let mut new_afterimages = Vec::new();
         let mut new_particles = Vec::new();
-        let mut new_rings = Vec::new();
         let mut new_sfx = Vec::new();
-        let mut trigger_phase2_shake = false;
         // [SPRINT 3 - BAB 5]: Background 2-State Enemy Markov combat exchanges (is_teoni, demon_idx)
         let mut markov_exchanges: Vec<(bool, usize)> = Vec::new();
         // [SPRINT 3 - BAB 5]: Foggy weather (weather == 1) noticeably reduces demon sight range & awareness!
@@ -8409,37 +8633,16 @@ impl GameEngine {
                 d.sun_burning = false;
             }
 
-            // Section 2.4: Teoni Phase 2 Enrage Surge at <= 50% HP!
-            if d.kind == DEMON_TEONI && d.teoni_phase == 1 && d.hp > 0.0 && d.hp <= d.max_hp * 0.50 {
+            // Section 2.4: Teoni Phase 2 Enrage Surge when Phase 1 HP hits 0 -> Dialogue first, then tremble + purple shockwave + HP refill!
+            if d.kind == DEMON_TEONI && d.teoni_phase == 1 && d.hp <= 0.0 {
+                d.hp = 0.0; // Zero overkill carryover into Phase 2!
                 d.teoni_phase = 2;
                 d.speed = 80.0; // Higher movement speed & relentless Phase 2 aggression!
-                d.state_timer = 0.25;
+                d.state_timer = 0.45;
                 d.ai_state = AI_CHASE;
                 d.teoni_attack = TEONI_ATK_NONE;
-                trigger_phase2_shake = true;
-                new_sfx.push("teoni_roar".to_string());
-                new_rings.push(RingVfx {
-                    pos: d.pos,
-                    radius: 10.0,
-                    max_radius: 120.0,
-                    color: [235, 58, 86, 255],
-                    life: 0.48,
-                    max_life: 0.48,
-                });
-                for _ in 0..24 {
-                    let a = self.rng.range(0.0, PI * 2.0);
-                    let spd = self.rng.range(50.0, 160.0);
-                    new_particles.push(Particle {
-                        pos: d.pos,
-                        vel: Vec2::new(a.cos() * spd, a.sin() * spd),
-                        size: 2.8,
-                        color: [196, 68, 224, 255],
-                        emissive: true,
-                        life: 0.42,
-                        max_life: 0.42,
-                        kind: 1,
-                    });
-                }
+                self.teoni_phase2_dialogue_pending = true;
+                self.teoni_phase2_shockwave_done = false;
             }
 
             // Passive enemy posture recovery ONLY when neutral and unpressured (>2.6s since last hit/parry)
@@ -8497,7 +8700,21 @@ impl GameEngine {
                     d.alert_timer = 1.6;
                     d.ai_state = AI_CHASE;
                     newly_spotted += 1;
+                    if d.kind != DEMON_TEONI && self.demon_groan_cd <= 0.0 {
+                        new_sfx.push("demon_groan".to_string());
+                        self.demon_groan_cd = self.rng.range(4.2, 7.8);
+                    }
                 }
+            }
+            // Occasional atmospheric demon groan when regular demons prowl/chase nearby (strict cooldown, no spam)
+            if d.kind != DEMON_TEONI
+                && !d.asleep
+                && dist_to_player < 235.0
+                && self.demon_groan_cd <= 0.0
+                && self.rng.next_f32() < dt * 0.42
+            {
+                new_sfx.push("demon_groan".to_string());
+                self.demon_groan_cd = self.rng.range(5.2, 9.5);
             }
 
             // Personality-specific detection (also dimmed in Foggy weather)
@@ -8768,7 +8985,6 @@ impl GameEngine {
                                             resolved: false,
                                         });
                                     }
-                                    new_sfx.push("teoni_roar".to_string());
                                     d.ai_state = AI_CHASE;
                                     d.state_timer = d.inter_attack_cooldown();
                                 }
@@ -8797,7 +9013,6 @@ impl GameEngine {
                                             resolved: false,
                                         });
                                     }
-                                    new_sfx.push("teoni_roar".to_string());
                                     d.ai_state = AI_CHASE;
                                     d.state_timer = 0.55;
                                 }
@@ -8807,7 +9022,6 @@ impl GameEngine {
                                     d.state_timer = 0.92;
                                     d.teoni_cyclone_tick = 0.0;
                                     d.attack_hit_applied = false;
-                                    new_sfx.push("teoni_roar".to_string());
                                 }
                                 TEONI_ATK_CRUSH_SLAM => {
                                     new_hazards.push(HazardZone {
@@ -8840,7 +9054,7 @@ impl GameEngine {
                                         timer: 0.22,
                                         duration: 0.22,
                                     });
-                                    new_sfx.push("heavy_slash".to_string());
+                                    new_sfx.push("demon_claw_attack".to_string());
                                     if trainer_can_see(d.pos, whip_dir, player_pos, 82.0, 180.0)
                                         && wall_blocks_segment_raw(&self.tiles, &self.bridges, d.pos, player_pos).is_none()
                                     {
@@ -8868,7 +9082,7 @@ impl GameEngine {
                                         timer: 0.15,
                                         duration: 0.15,
                                     });
-                                    new_sfx.push("slash2".to_string());
+                                    new_sfx.push("demon_claw_attack".to_string());
                                 }
                             }
                         } else {
@@ -8902,7 +9116,7 @@ impl GameEngine {
                                 timer: 0.16,
                                 duration: 0.16,
                             });
-                            new_sfx.push(if d.attack_is_heavy { "heavy_slash" } else { "slash1" }.to_string());
+                            new_sfx.push("demon_claw_attack".to_string());
                         }
                     }
                 }
@@ -8930,7 +9144,7 @@ impl GameEngine {
                                 timer: 0.18,
                                 duration: 0.18,
                             });
-                            new_sfx.push("slash3".to_string());
+                            new_sfx.push("demon_claw_attack".to_string());
                             if dist_to_player <= 62.0
                                 && wall_blocks_segment_raw(&self.tiles, &self.bridges, d.pos, player_pos).is_none()
                             {
@@ -9098,16 +9312,10 @@ impl GameEngine {
         // Phase C.4: Mid-combat Parry Tutorial trigger removed — tutorial now plays cleanly
         // right after Tanjiro's opening monologue and before the gameplay HUD fades in!
 
-        if trigger_phase2_shake {
-            self.screen_shake = self.screen_shake.max(8.0);
-            self.hit_flash = self.hit_flash.max(0.22);
-        }
-
         self.hazards.extend(new_hazards);
         self.slashes.extend(new_slashes);
         self.afterimages.extend(new_afterimages);
         self.particles.extend(new_particles);
-        self.rings.extend(new_rings);
         self.pending_sfx.extend(new_sfx);
 
         self.spotted = any_seeing;
@@ -9129,9 +9337,12 @@ impl GameEngine {
     }
 
     fn cleanup_dead_demons(&mut self) {
+        let phase2_transitioning =
+            self.teoni_phase2_dialogue_pending || self.teoni_phase2_transform_timer > 0.0;
         let mut dead_list = Vec::new();
         self.demons.retain(|d| {
-            if d.hp <= 0.0 {
+            let keep_teoni_p2 = d.kind == DEMON_TEONI && (d.teoni_phase == 1 || phase2_transitioning);
+            if d.hp <= 0.0 && !keep_teoni_p2 {
                 dead_list.push((d.id, d.pos, d.kind, d.last_hit_dir));
                 false
             } else {
@@ -9155,6 +9366,7 @@ impl GameEngine {
                 self.teoni_defeated = true;
                 self.teoni_save_prompt_timer = 9.0;
                 self.hazards.clear();
+                self.pending_sfx.push("teoni_roar".to_string());
                 self.pending_sfx.push("dawn_victory".to_string());
             }
 
@@ -9245,7 +9457,7 @@ impl GameEngine {
     }
 
     fn update_orbs(&mut self, dt: f32) {
-        let magnet_radius = 58.0 + self.stats.olfactory as f32 * 8.0;
+        let magnet_radius = 58.0 + self.stats.olfactory as f32 * 1.5;
         let player_pos = self.player_pos;
         let mut collected = 0u32;
 

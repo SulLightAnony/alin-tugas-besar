@@ -671,15 +671,6 @@ export class GameRenderer {
         } else if (tile === 6) {
           // Flat Ground: Flowing Mountain Riverbed — random transform + full river water mask!
           this.assets.drawAtlasTile(ctx, 5 + ((hash >>> 4) % 2), 1, px, py, tilePx, rot90, flipX, flipY);
-          // Soft dark muddy riverbank rim along adjacent land tiles
-          if (ty > 0 && mapInit.tiles[(ty - 1) * mapInit.width + tx] !== 6 && mapInit.tiles[(ty - 1) * mapInit.width + tx] !== 7) {
-            ctx.fillStyle = 'rgba(18, 28, 26, 0.72)';
-            ctx.fillRect(px, py, tilePx, 4);
-          }
-          if (ty + 1 < mapInit.height && mapInit.tiles[(ty + 1) * mapInit.width + tx] !== 6 && mapInit.tiles[(ty + 1) * mapInit.width + tx] !== 7) {
-            ctx.fillStyle = 'rgba(22, 34, 30, 0.58)';
-            ctx.fillRect(px, py + tilePx - 3, tilePx, 3);
-          }
           ensureWaterMask();
           wmCtx.fillStyle = '#ffffff';
           wmCtx.fillRect(px, py, tilePx, tilePx);
@@ -710,31 +701,37 @@ export class GameRenderer {
           }
         }
 
-        // Phase 2.4: Pixel-Art Stepped/Dithered Border Gradients (Dirt <-> Grass AND Ice Lake <-> Surrounding Ground!)
-        if (tile === 0 || tile === 4 || tile === 2) {
+        // Universal Pixel-Art Stepped 4x4 Bayer Dither Border Blending across ALL Ground & Water Boundaries
+        const isRootFloor = tile === 1 && !findBuildingAt(tx, ty);
+        if (tile === 0 || tile === 4 || tile === 2 || tile === 8 || tile === 6 || isRootFloor) {
           const getN = (nx, ny) =>
             nx >= 0 && ny >= 0 && nx < mapInit.width && ny < mapInit.height
               ? mapInit.tiles[ny * mapInit.width + nx]
               : tile;
+          const isNRoot = (nx, ny, nt) => nt === 1 && !findBuildingAt(nx, ny);
           const nTop = getN(tx, ty - 1);
           const nBot = getN(tx, ty + 1);
           const nLeft = getN(tx - 1, ty);
           const nRight = getN(tx + 1, ty);
+          const nCoords = [
+            [tx, ty - 1, nTop],
+            [tx, ty + 1, nBot],
+            [tx - 1, ty, nLeft],
+            [tx + 1, ty, nRight],
+          ];
 
-          const drawDitherEdge = (side, colOuter, colInner) => {
-            // 4x4 stepped Bayer threshold table for crisp pixel-art gradient bands (depth = 10px at 2x chunk density)
+          const drawDitherEdge = (side, colOuter, colInner, depth = 10) => {
+            // 4x4 stepped Bayer threshold table for crisp pixel-art gradient bands
             const bayer = [
               [0, 8, 2, 10],
               [12, 4, 14, 6],
               [3, 11, 1, 9],
               [15, 7, 13, 5],
             ];
-            const depth = 10;
             for (let d = 0; d < depth; d += 2) {
               const frac = d / depth; // 0 at border -> 1 toward center
               const thresh = (1.0 - frac) * 16.0;
-              const col = d < 4 ? colOuter : colInner;
-              ctx.fillStyle = col;
+              ctx.fillStyle = d < depth * 0.42 ? colOuter : colInner;
               for (let along = 0; along < tilePx; along += 2) {
                 const bx = (along >> 1) & 3;
                 const by = (d >> 1) & 3;
@@ -748,25 +745,53 @@ export class GameRenderer {
             }
           };
 
-          const dirs = [nTop, nBot, nLeft, nRight];
-          if (tile === 4) {
-            // Dirt tile bordering Grass -> dithered mossy forest grass encroaching softly onto dirt edges!
-            for (let s = 0; s < 4; s++) {
-              if (dirs[s] === 0) drawDitherEdge(s, 'rgba(30, 48, 34, 0.85)', 'rgba(22, 37, 27, 0.58)');
-              else if (dirs[s] === 2) drawDitherEdge(s, 'rgba(176, 218, 240, 0.72)', 'rgba(126, 174, 204, 0.44)');
+          for (let s = 0; s < 4; s++) {
+            const [nx, ny, nt] = nCoords[s];
+            if (nt === tile) continue;
+
+            if (tile === 6) {
+              // Riverbed bordering non-water/non-bridge land -> darkened mossy damp-bank inner gradient on all 4 sides
+              if (nt !== 6 && nt !== 7) {
+                drawDitherEdge(s, 'rgba(13, 22, 21, 0.84)', 'rgba(19, 34, 32, 0.46)', 10);
+              }
+              continue;
             }
-          } else if (tile === 0) {
-            // Grass tile bordering Dirt -> earthy trail lip; bordering Ice -> frosted snow grass edge!
-            for (let s = 0; s < 4; s++) {
-              if (dirs[s] === 4) drawDitherEdge(s, 'rgba(66, 51, 38, 0.65)', 'rgba(52, 40, 30, 0.38)');
-              else if (dirs[s] === 2) drawDitherEdge(s, 'rgba(166, 212, 236, 0.72)', 'rgba(110, 160, 192, 0.42)');
+
+            // Any ground tile bordering flowing river water -> darkened wet damp-bank pixel gradient on all 4 sides!
+            if (nt === 6) {
+              drawDitherEdge(s, 'rgba(14, 23, 22, 0.82)', 'rgba(22, 34, 31, 0.46)', 12);
+              continue;
             }
-          } else if (tile === 2) {
-            // Ice Lake tile bordering non-ice ground -> stepped crystalline frost/snow shore fade!
-            for (let s = 0; s < 4; s++) {
-              if (dirs[s] !== 2 && dirs[s] !== 6) {
+
+            if (tile === 4) {
+              // Dirt trail blending with grass, ice, mud puddles, and forest root floor
+              if (nt === 0) drawDitherEdge(s, 'rgba(30, 48, 34, 0.85)', 'rgba(22, 37, 27, 0.56)');
+              else if (nt === 2) drawDitherEdge(s, 'rgba(176, 218, 240, 0.74)', 'rgba(126, 174, 204, 0.44)');
+              else if (nt === 8) drawDitherEdge(s, 'rgba(42, 46, 44, 0.72)', 'rgba(34, 38, 36, 0.42)');
+              else if (isNRoot(nx, ny, nt)) drawDitherEdge(s, 'rgba(24, 34, 25, 0.76)', 'rgba(18, 26, 20, 0.44)');
+            } else if (tile === 0) {
+              // Forest grass blending with dirt, ice, puddles, and forest root floor
+              if (nt === 4) drawDitherEdge(s, 'rgba(66, 51, 38, 0.68)', 'rgba(52, 40, 30, 0.40)');
+              else if (nt === 2) drawDitherEdge(s, 'rgba(166, 212, 236, 0.74)', 'rgba(110, 160, 192, 0.44)');
+              else if (nt === 8) drawDitherEdge(s, 'rgba(36, 44, 42, 0.68)', 'rgba(28, 36, 34, 0.38)');
+              else if (isNRoot(nx, ny, nt)) drawDitherEdge(s, 'rgba(20, 30, 22, 0.74)', 'rgba(16, 24, 18, 0.40)');
+            } else if (tile === 2) {
+              // Frozen lake ice blending cleanly into surrounding ground
+              if (nt !== 2 && nt !== 6) {
                 drawDitherEdge(s, 'rgba(210, 238, 252, 0.78)', 'rgba(138, 192, 224, 0.46)');
               }
+            } else if (tile === 8) {
+              // Rain puddle mud tile blending softly into grass, dirt, ice, or root floor
+              if (nt === 0) drawDitherEdge(s, 'rgba(28, 46, 33, 0.78)', 'rgba(21, 35, 26, 0.46)');
+              else if (nt === 4) drawDitherEdge(s, 'rgba(64, 50, 37, 0.74)', 'rgba(48, 38, 29, 0.42)');
+              else if (nt === 2) drawDitherEdge(s, 'rgba(168, 214, 238, 0.72)', 'rgba(118, 166, 196, 0.40)');
+              else if (isNRoot(nx, ny, nt)) drawDitherEdge(s, 'rgba(22, 31, 23, 0.74)', 'rgba(16, 24, 18, 0.42)');
+            } else if (isRootFloor) {
+              // Forest root floor beneath trees blending softly with grass, dirt, ice, and puddles
+              if (nt === 0) drawDitherEdge(s, 'rgba(30, 48, 34, 0.74)', 'rgba(22, 37, 27, 0.42)');
+              else if (nt === 4) drawDitherEdge(s, 'rgba(64, 50, 37, 0.68)', 'rgba(48, 38, 29, 0.36)');
+              else if (nt === 2) drawDitherEdge(s, 'rgba(166, 212, 236, 0.68)', 'rgba(110, 160, 192, 0.36)');
+              else if (nt === 8) drawDitherEdge(s, 'rgba(38, 46, 44, 0.68)', 'rgba(28, 36, 34, 0.36)');
             }
           }
         }
@@ -1330,7 +1355,7 @@ export class GameRenderer {
       }
     }
 
-    // Red Opening Thread (Posture-Broken Execution Window!)
+    // Thin Silk Wind-Animated Red Opening Thread (Posture-Broken / Opening Window — NO circle around enemy!)
     const pBladeX = state.player_x - camX + state.aim_x * 10;
     const pBladeY = state.player_y - camY - 8 + state.aim_y * 10;
     for (let i = 0; i < state.demons.length; i++) {
@@ -1341,27 +1366,51 @@ export class GameRenderer {
         const dy = d.y - camY - (d.kind === 3 ? 22 : 10);
         const dist = Math.hypot(d.x - state.player_x, d.y - state.player_y);
         const inRange = dist <= 72 + (d.kind === 3 ? 16 : 8);
-        const pulse = 0.76 + 0.24 * Math.sin(this.time * 24);
-        eCtx.save();
-        eCtx.strokeStyle = isBroken
-          ? `rgba(255, 58, 86, ${pulse})`
-          : inRange
-            ? `rgba(255, 245, 175, ${pulse})`
-            : `rgba(215, 248, 255, ${pulse * 0.88})`;
-        eCtx.lineWidth = isBroken ? 2.2 : inRange ? 1.8 : 1.1;
-        eCtx.beginPath();
-        eCtx.moveTo(pBladeX, pBladeY);
-        const mx = (pBladeX + dx) * 0.5;
-        const my = (pBladeY + dy) * 0.5 - 3 * Math.sin(this.time * 18);
-        eCtx.quadraticCurveTo(mx, my, dx, dy);
-        eCtx.stroke();
+        const pulse = 0.80 + 0.20 * Math.sin(this.time * 9.5 + d.id * 0.7);
+        const vx = dx - pBladeX;
+        const vy = dy - pBladeY;
+        const segLen = Math.max(1, Math.hypot(vx, vy));
+        const nx = -vy / segLen;
+        const ny = vx / segLen;
+        const steps = 16;
 
-        // Glowing crimson execution node on neck
-        eCtx.strokeStyle = isBroken ? '#ff3858' : inRange ? '#ffe57f' : '#eee4cf';
-        eCtx.lineWidth = isBroken ? 1.8 : 1.2;
-        eCtx.beginPath();
-        eCtx.arc(dx, dy, (isBroken ? 8 : 6) + Math.sin(this.time * 18) * 1.5, 0, Math.PI * 2);
-        eCtx.stroke();
+        const traceSilkThread = (ctx) => {
+          ctx.beginPath();
+          for (let s = 0; s <= steps; s++) {
+            const u = s / steps;
+            const env = Math.sin(u * Math.PI); // Smoothly anchored at blade & neck
+            const sway =
+              (Math.sin(u * Math.PI * 2.2 - this.time * 6.4 + d.id) * 2.1 +
+                Math.sin(u * Math.PI * 4.5 + this.time * 9.2 + d.id * 1.7) * 0.75) *
+              env;
+            const tx = pBladeX + vx * u + nx * sway;
+            const ty = pBladeY + vy * u + ny * sway;
+            if (s === 0) ctx.moveTo(tx, ty);
+            else ctx.lineTo(tx, ty);
+          }
+          ctx.stroke();
+        };
+
+        eCtx.save();
+        eCtx.lineCap = 'round';
+        eCtx.lineJoin = 'round';
+        // Delicate translucent silk halo
+        eCtx.strokeStyle = isBroken
+          ? `rgba(255, 42, 74, ${(pulse * 0.34).toFixed(2)})`
+          : inRange
+            ? `rgba(255, 224, 128, ${(pulse * 0.30).toFixed(2)})`
+            : `rgba(205, 240, 255, ${(pulse * 0.24).toFixed(2)})`;
+        eCtx.lineWidth = 2.0;
+        traceSilkThread(eCtx);
+
+        // Razor-thin shimmering silk thread core
+        eCtx.strokeStyle = isBroken
+          ? `rgba(255, 68, 96, ${pulse.toFixed(2)})`
+          : inRange
+            ? `rgba(255, 244, 178, ${pulse.toFixed(2)})`
+            : `rgba(222, 248, 255, ${(pulse * 0.88).toFixed(2)})`;
+        eCtx.lineWidth = isBroken ? 1.05 : 0.85;
+        traceSilkThread(eCtx);
         eCtx.restore();
       }
     }
@@ -2127,6 +2176,13 @@ export class GameRenderer {
     const px = state.player_x - camX + vibX;
     const py = state.player_y - camY + vibY;
 
+    // Cinematic Decapitation & Body-Collapse Death Animation (stage_status === 2)
+    if (state.stage_status === 2) {
+      const dirName = DIR_NAMES[state.player_facing] || 'down';
+      this.drawDeadPlayer(sCtx, eCtx, state, px, py, dirName);
+      return;
+    }
+
     // 1. Ground Aim Ring + Directional Arrow rendered BENEATH Tanjiro so his body naturally occludes the back arc! (Section 2.1)
     const aimAng = Math.atan2(state.aim_y, state.aim_x);
     const footY = py + 3;
@@ -2284,28 +2340,15 @@ export class GameRenderer {
     const drawX = px + Math.cos(aimAng) * lungeDist;
     const drawY = py + Math.sin(aimAng) * lungeDist;
 
-    // Brief i-frame blink
-    const blink = state.iframe_timer > 0 && state.dash_timer <= 0 && !state.exec_stage && Math.floor(this.time * 24) % 2 === 0;
-    if (!blink) {
-      sCtx.save();
-      sCtx.translate(Math.round(drawX), Math.round(drawY + 4));
-      if (Math.abs(bodyTilt) > 0.005) sCtx.rotate(bodyTilt);
-      if (Math.abs(bodyScaleX - 1) > 0.005 || Math.abs(bodyScaleY - 1) > 0.005) {
-        sCtx.scale(bodyScaleX, bodyScaleY);
-      }
-      this.assets.drawFrame(sCtx, key, frame, -ENTITY_SPRITE_SIZE * 0.5, -ENTITY_SPRITE_SIZE + 4);
-      sCtx.restore();
+    // Clean sprite draw — NO damage/spawn/struggle blinking and NO solid red hit-flash overlay!
+    sCtx.save();
+    sCtx.translate(Math.round(drawX), Math.round(drawY + 4));
+    if (Math.abs(bodyTilt) > 0.005) sCtx.rotate(bodyTilt);
+    if (Math.abs(bodyScaleX - 1) > 0.005 || Math.abs(bodyScaleY - 1) > 0.005) {
+      sCtx.scale(bodyScaleX, bodyScaleY);
     }
-
-    // Crisp character-only hit-flash (NO full-screen red flash!)
-    if (state.hurt_flash > 0) {
-      const fx = Math.round(drawX - 6);
-      const fy = Math.round(drawY - 18);
-      sCtx.fillStyle = 'rgba(255, 232, 214, 0.72)';
-      sCtx.fillRect(fx, fy, 12, 21);
-      eCtx.fillStyle = 'rgba(235, 94, 103, 0.45)';
-      eCtx.fillRect(fx, fy, 12, 21);
-    }
+    this.assets.drawFrame(sCtx, key, frame, -ENTITY_SPRITE_SIZE * 0.5, -ENTITY_SPRITE_SIZE + 4);
+    sCtx.restore();
 
     // 3. Synchronized Nichirin Blade + Weighted Motion-Blur Arc Afterimage + Guard/Parry Stance!
     const cx = drawX;
@@ -2461,6 +2504,196 @@ export class GameRenderer {
     }
   }
 
+  // Expressive non-stiff cinematic decapitation & body-collapse death animation
+  drawDeadPlayer(sCtx, eCtx, state, px, py, dirName) {
+    const t = Math.max(0, state.death_timer || 0);
+    const key = `tanjiro_hurt_${dirName}`;
+    const sheet = this.assets.sheets.get(key) || this.assets.sheets.get('tanjiro_idle_down');
+    if (!sheet) return;
+
+    const sw = sheet.frameWidth;
+    const sh = sheet.frameHeight;
+    const dw = sheet.worldW || ENTITY_SPRITE_SIZE;
+    const dh = sheet.worldH || ENTITY_SPRITE_SIZE;
+    const neckCutSrcY = Math.round(sh * 0.41); // Exact collar/neck seam in 64x64 Tanjiro sheet
+    const neckCutWorldY = Math.round(dh * 0.41);
+
+    // Impact direction drives severed head arc and opposite torso collapse tilt
+    let hx = state.death_hit_dir_x || 0;
+    let hy = state.death_hit_dir_y || 0;
+    const hLen = Math.hypot(hx, hy);
+    if (hLen < 0.05) {
+      hx = dirName === 'left' ? 0.92 : -0.92;
+      hy = 0.25;
+    } else {
+      hx /= hLen;
+      hy /= hLen;
+    }
+    const fallSign = hx >= 0 ? -1 : 1; // Torso topples opposite the decapitating strike's follow-through
+
+    // 1. Expanding dark crimson blood pools beneath collapsing torso & head landing spot
+    const bodyPoolGrow = Math.min(1, t / 1.55);
+    const bodyPoolX = px + fallSign * 5.5 * Math.min(1, t / 1.0);
+    const bodyPoolY = py + 3.5;
+    sCtx.save();
+    sCtx.fillStyle = 'rgba(72, 6, 14, 0.84)';
+    sCtx.beginPath();
+    sCtx.ellipse(bodyPoolX, bodyPoolY, 4 + 10.5 * bodyPoolGrow, 2.2 + 5.2 * bodyPoolGrow, 0.12 * fallSign, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.fillStyle = 'rgba(138, 14, 26, 0.72)';
+    sCtx.beginPath();
+    sCtx.ellipse(bodyPoolX + fallSign * 2, bodyPoolY - 0.5, 2.5 + 6.5 * bodyPoolGrow, 1.5 + 3.2 * bodyPoolGrow, 0, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.restore();
+
+    // 2. Dropped Nichirin Katana skittering onto the forest floor
+    const swT = Math.min(1, t / 0.78);
+    const swEase = 1 - Math.pow(1 - swT, 3);
+    const katX = px - fallSign * (7 + 9 * swEase);
+    const katY = py + 4 + 3 * swEase - Math.sin(Math.min(1, t / 0.42) * Math.PI) * 5.5;
+    const katAng = -fallSign * (0.45 + 1.9 * swEase);
+    sCtx.save();
+    sCtx.translate(katX, katY);
+    sCtx.rotate(katAng);
+    sCtx.fillStyle = 'rgba(8, 6, 8, 0.48)';
+    sCtx.fillRect(-2, 1, 13, 2);
+    sCtx.fillStyle = '#c4a464';
+    sCtx.fillRect(-1, -1, 2, 2);
+    sCtx.fillStyle = '#181f2b';
+    sCtx.fillRect(1, -1, 10, 2);
+    sCtx.fillStyle = '#8fa8be';
+    sCtx.fillRect(2, -1, 9, 1);
+    sCtx.restore();
+
+    // 3. Headless Torso: brief involuntary recoil stagger -> heavy gravity-weighted collapse + damped thud
+    let torsoTilt = 0;
+    let torsoOffX = 0;
+    let torsoOffY = 0;
+    let torsoScaleY = 1.0;
+    if (t < 0.36) {
+      const u = t / 0.36;
+      const sway = Math.sin(u * Math.PI * 1.4) * 0.14;
+      torsoTilt = fallSign * (0.14 * u + sway);
+      torsoOffX = fallSign * 1.4 * u;
+      torsoOffY = 1.6 * u; // Knees beginning to buckle
+      torsoScaleY = 1.0 - 0.08 * u;
+    } else if (t < 1.02) {
+      const u = (t - 0.36) / 0.66;
+      const accel = u * u; // Accelerating gravity fall
+      torsoTilt = fallSign * (0.14 + 1.32 * accel);
+      torsoOffX = fallSign * (1.4 + 4.8 * accel);
+      torsoOffY = 1.6 + 3.2 * accel;
+      torsoScaleY = 0.92 + 0.08 * u;
+    } else {
+      const settle = Math.min(1, (t - 1.02) / 0.26);
+      const bounce = Math.sin(settle * Math.PI) * (1 - settle) * 0.11;
+      torsoTilt = fallSign * (1.46 - bounce);
+      torsoOffX = fallSign * (6.2 + 0.5 * settle);
+      torsoOffY = 4.8 - Math.sin(settle * Math.PI) * 1.1;
+    }
+
+    sCtx.save();
+    sCtx.translate(px + torsoOffX, py + 4 + torsoOffY);
+    sCtx.rotate(torsoTilt);
+    sCtx.scale(1.0, torsoScaleY);
+    sCtx.drawImage(
+      sheet.source,
+      0,
+      neckCutSrcY,
+      sw,
+      sh - neckCutSrcY,
+      -dw * 0.5,
+      -dh + 4 + neckCutWorldY,
+      dw,
+      dh - neckCutWorldY
+    );
+    // Crisp dark-crimson severed collar detail
+    sCtx.fillStyle = '#8e0f1e';
+    sCtx.fillRect(-3, -dh + 4 + neckCutWorldY - 1, 6, 2);
+    sCtx.fillStyle = '#c81c2e';
+    sCtx.fillRect(-2, -dh + 4 + neckCutWorldY - 1, 4, 1);
+    sCtx.restore();
+
+    // 4. Severed Head: launches cleanly off the shoulders with parabolic flight, spin, ground bounce, and roll settle
+    let headX = px;
+    let headY = py - 14;
+    let headZ = 14;
+    let headRot = 0;
+
+    const flightEnd = 0.56;
+    const bounceEnd = 0.88;
+    const rollEnd = 1.24;
+
+    if (t < flightEnd) {
+      const u = t / flightEnd;
+      headX = px + hx * (17.5 * u);
+      headY = py + hy * (7.5 * u);
+      // Parabolic height arc off shoulders to earth
+      headZ = Math.max(0, 14 * (1 - u * u) + Math.sin(u * Math.PI) * 10.5);
+      headRot = (hx >= 0 ? 1 : -1) * (u * 5.2);
+    } else if (t < bounceEnd) {
+      const u = (t - flightEnd) / (bounceEnd - flightEnd);
+      headX = px + hx * (17.5 + 6.2 * u);
+      headY = py + hy * (7.5 + 2.8 * u);
+      headZ = Math.sin(u * Math.PI) * 4.6;
+      headRot = (hx >= 0 ? 1 : -1) * (5.2 + u * 2.1);
+    } else {
+      const u = Math.min(1, (t - bounceEnd) / (rollEnd - bounceEnd));
+      const rollEase = 1 - Math.pow(1 - u, 2.4);
+      headX = px + hx * (23.7 + 3.1 * rollEase);
+      headY = py + hy * (10.3 + 1.4 * rollEase);
+      headZ = 0;
+      headRot = (hx >= 0 ? 1 : -1) * (7.3 + rollEase * 0.62);
+    }
+
+    // Expanding small blood seep where the severed head lands
+    if (t >= flightEnd) {
+      const headPool = Math.min(1, (t - flightEnd) / 1.15);
+      sCtx.save();
+      sCtx.fillStyle = 'rgba(84, 8, 16, 0.78)';
+      sCtx.beginPath();
+      sCtx.ellipse(headX, headY + 3.5, 2.2 + 5.2 * headPool, 1.2 + 2.6 * headPool, 0, 0, Math.PI * 2);
+      sCtx.fill();
+      sCtx.restore();
+    }
+
+    // Soft ground contact shadow beneath bouncing/rolling head
+    sCtx.save();
+    sCtx.fillStyle = `rgba(6, 5, 8, ${(0.45 * (1 - Math.min(0.65, headZ / 26))).toFixed(2)})`;
+    sCtx.beginPath();
+    sCtx.ellipse(headX, headY + 3.2, 5.2, 2.2, 0, 0, Math.PI * 2);
+    sCtx.fill();
+    sCtx.restore();
+
+    // Draw severed head sprite clipped strictly above the neck seam
+    sCtx.save();
+    sCtx.translate(headX, headY - headZ);
+    sCtx.rotate(headRot);
+    sCtx.drawImage(
+      sheet.source,
+      0,
+      0,
+      sw,
+      neckCutSrcY,
+      -dw * 0.5,
+      -neckCutWorldY * 0.62,
+      dw,
+      neckCutWorldY
+    );
+    sCtx.restore();
+
+    // Subtle crimson highlight glint on initial neck arterial burst (fades cleanly by t=0.5s)
+    if (t < 0.52) {
+      const burstA = (1 - t / 0.52) * 0.75;
+      eCtx.save();
+      eCtx.fillStyle = `rgba(215, 22, 42, ${burstA.toFixed(2)})`;
+      eCtx.beginPath();
+      eCtx.arc(px + torsoOffX * 0.4, py - 10, 3.2 * (1 - t * 0.7), 0, Math.PI * 2);
+      eCtx.fill();
+      eCtx.restore();
+    }
+  }
+
   drawHazards(sCtx, eCtx, hazards, camX, camY) {
     for (let i = 0; i < hazards.length; i++) {
       const hz = hazards[i];
@@ -2518,35 +2751,110 @@ export class GameRenderer {
     const startIdx = Math.max(0, Math.min(pts.length - 2, thread.progress_idx || 0));
     const isGold = Boolean(thread.in_kill_range);
 
-    // Subtle translucent corridor floor guide (fades cleanly behind dissolved progress_idx; reforms on backtrack!)
-    sCtx.save();
-    sCtx.strokeStyle = isGold ? 'rgba(245, 200, 72, 0.22)' : 'rgba(185, 32, 54, 0.16)';
-    sCtx.lineWidth = Math.max(10, thread.corridor_width * 1.1);
-    sCtx.lineCap = 'round';
-    sCtx.lineJoin = 'round';
-    sCtx.beginPath();
-    sCtx.moveTo(pts[startIdx][0] - camX, pts[startIdx][1] - camY);
-    for (let i = startIdx + 1; i < pts.length; i++) {
-      sCtx.lineTo(pts[i][0] - camX, pts[i][1] - camY);
-    }
-    sCtx.stroke();
-    sCtx.restore();
+    // Resample remaining path into smooth silk points with subtle continuous mountain-wind wave!
+    const samples = [];
+    const totalSegs = pts.length - 1 - startIdx;
+    for (let i = startIdx; i < pts.length - 1; i++) {
+      const x0 = pts[i][0] - camX;
+      const y0 = pts[i][1] - camY - 5;
+      const x1 = pts[i + 1][0] - camX;
+      const y1 = pts[i + 1][1] - camY - 5;
+      const segLen = Math.hypot(x1 - x0, y1 - y0);
+      const sub = Math.max(2, Math.min(6, Math.ceil(segLen / 10)));
+      const nx = segLen > 0.01 ? -(y1 - y0) / segLen : 0;
+      const ny = segLen > 0.01 ? (x1 - x0) / segLen : 1;
 
-    // Glowing taut Red-to-Gold Thread (Gold urgent pulse during 1.0s execution window!)
-    const urgentSpeed = isGold ? 28 : 14;
-    const pulse = 0.72 + 0.28 * Math.sin(this.time * urgentSpeed);
-    eCtx.save();
-    eCtx.strokeStyle = isGold
-      ? `rgba(255, 214, 78, ${pulse})`
-      : `rgba(255, 42, 74, ${pulse})`;
-    eCtx.lineWidth = isGold ? 2.4 : 1.5;
-    eCtx.beginPath();
-    eCtx.moveTo(pts[startIdx][0] - camX, pts[startIdx][1] - camY - 4);
-    for (let i = startIdx + 1; i < pts.length; i++) {
-      eCtx.lineTo(pts[i][0] - camX, pts[i][1] - camY - 4);
+      for (let k = 0; k < sub; k++) {
+        const localT = k / sub;
+        const globalU = ((i - startIdx) + localT) / Math.max(1, totalSegs);
+        const env = Math.sin(globalU * Math.PI); // Anchored cleanly at Tanjiro & demon neck
+        const wave =
+          (Math.sin(globalU * 14.0 - this.time * 5.8) * 1.9 +
+            Math.sin(globalU * 25.0 + this.time * 8.4) * 0.65) *
+          env;
+        samples.push([
+          x0 + (x1 - x0) * localT + nx * wave,
+          y0 + (y1 - y0) * localT + ny * wave,
+        ]);
+      }
     }
-    eCtx.stroke();
+    const lastPt = pts[pts.length - 1];
+    samples.push([lastPt[0] - camX, lastPt[1] - camY - 5]);
+
+    const tracePath = (ctx) => {
+      ctx.beginPath();
+      ctx.moveTo(samples[0][0], samples[0][1]);
+      for (let i = 1; i < samples.length; i++) {
+        ctx.lineTo(samples[i][0], samples[i][1]);
+      }
+      ctx.stroke();
+    };
+
+    const pulse = 0.78 + 0.22 * Math.sin(this.time * (isGold ? 16 : 8));
+    // Soft ethereal silk halo
+    eCtx.save();
+    eCtx.lineCap = 'round';
+    eCtx.lineJoin = 'round';
+    eCtx.strokeStyle = isGold
+      ? `rgba(255, 214, 78, ${(pulse * 0.34).toFixed(2)})`
+      : `rgba(255, 38, 68, ${(pulse * 0.30).toFixed(2)})`;
+    eCtx.lineWidth = isGold ? 2.2 : 1.8;
+    tracePath(eCtx);
+
+    // Delicate razor-thin Red / Gold silk thread core
+    eCtx.strokeStyle = isGold
+      ? `rgba(255, 232, 128, ${pulse.toFixed(2)})`
+      : `rgba(255, 64, 92, ${pulse.toFixed(2)})`;
+    eCtx.lineWidth = isGold ? 1.15 : 0.90;
+    tracePath(eCtx);
     eCtx.restore();
+  }
+
+  // Global Particle-Only Purple Strength Aura (NO ground ellipse ring — wispy purple flame/miasma behind, beside & in front!)
+  drawPurpleAuraLayer(sCtx, eCtx, cx, cy, isBoss, auraStrength, seed, layer) {
+    const str = Math.max(0, Math.min(1, auraStrength));
+    if (str <= 0.04) return;
+    const isFront = layer === 'front';
+    const count = isBoss
+      ? Math.max(5, Math.round((isFront ? 9 : 14) * (0.45 + 0.55 * str)))
+      : Math.max(3, Math.round((isFront ? 5 : 8) * (0.45 + 0.55 * str)));
+    const spreadX = isBoss ? 19.5 : 10.5;
+    const riseH = isBoss ? 36 : 22;
+    const baseY = cy + (isBoss ? 11 : 7);
+
+    sCtx.save();
+    eCtx.save();
+    for (let i = 0; i < count; i++) {
+      const idx = i + (isFront ? 41 : 7);
+      const speed = (isBoss ? 1.75 : 1.55) + ((idx * 17) % 10) * 0.09;
+      const life = (this.time * speed + idx * 0.271 + seed * 0.19) % 1.0;
+      const inv = 1.0 - life;
+      // Lateral distribution: back pass surrounds/flanks silhouette, front pass curls across edges & front
+      const sideBias = Math.sin(idx * 2.399 + seed * 1.13);
+      const sway = Math.sin(this.time * 5.2 + life * 6.5 + idx) * (isBoss ? 4.2 : 2.6);
+      const wx = cx + sideBias * spreadX * (isFront ? 0.78 : 1.05) + sway;
+      const wy = baseY - life * riseH;
+
+      const fade = Math.sin(life * Math.PI) * str * (isFront ? 0.62 : 0.88);
+      if (fade <= 0.03) continue;
+
+      const w = (isBoss ? 4.5 : 3.0) * (0.45 + 0.75 * inv);
+      const h = (isBoss ? 7.5 : 4.8) * (0.5 + 0.7 * inv);
+
+      // Dark violet miasma flame body
+      sCtx.fillStyle = `rgba(62, 14, 108, ${(fade * 0.74).toFixed(2)})`;
+      sCtx.fillRect(Math.round(wx - w * 0.5), Math.round(wy - h * 0.5), Math.max(2, Math.round(w)), Math.max(2, Math.round(h)));
+
+      // Brighter wispy amethyst flame tongue core
+      const cw = Math.max(1, Math.round(w * 0.55));
+      const ch = Math.max(2, Math.round(h * 0.68));
+      eCtx.fillStyle = idx % 3 === 0
+        ? `rgba(218, 128, 255, ${(fade * 0.85).toFixed(2)})`
+        : `rgba(164, 58, 242, ${(fade * 0.78).toFixed(2)})`;
+      eCtx.fillRect(Math.round(wx - cw * 0.5), Math.round(wy - ch * 0.65), cw, ch);
+    }
+    eCtx.restore();
+    sCtx.restore();
   }
 
   drawDemon(sCtx, eCtx, d, camX, camY, isLocked = false) {
@@ -2578,38 +2886,11 @@ export class GameRenderer {
       sCtx.restore();
     }
 
-    // Animated Dark Purple Power-Gap Threat Aura (Section 2.3): rendered on sCtx BEFORE drawFrame
-    // so the demon's body naturally occludes the aura behind it, just like the ground ring!
+    // Global Purple Strength Aura — Back Pass (animated wispy purple flame/miasma particles ONLY, NO ground circle!)
+    const auraCx = d.x - camX + vx;
+    const auraCy = d.y - camY + vy - (isBoss ? 12 : 6);
     if (d.threat_aura && d.threat_aura > 0.04) {
-      const auraA = Math.min(0.85, d.threat_aura * 0.78);
-      const cx = d.x - camX + vx;
-      const cy = d.y - camY + vy - (isBoss ? 12 : 6);
-      const rBase = isBoss ? 22 : 12;
-      const wave = Math.sin(this.time * 7.5 + d.id) * 2.0;
-
-      sCtx.save();
-      sCtx.fillStyle = `rgba(48, 12, 78, ${(auraA * 0.58).toFixed(2)})`;
-      sCtx.beginPath();
-      sCtx.ellipse(cx, cy + 4, rBase + wave, rBase * 0.72, 0, 0, Math.PI * 2);
-      sCtx.fill();
-
-      sCtx.strokeStyle = `rgba(168, 62, 235, ${(auraA * 0.85).toFixed(2)})`;
-      sCtx.lineWidth = 1.6;
-      sCtx.beginPath();
-      sCtx.ellipse(cx, cy + 2, rBase + 1 + wave, rBase * 0.78, 0, 0, Math.PI * 2);
-      sCtx.stroke();
-
-      // Flickering rising purple aura wisps around high-threat demons (occluded by demon sprite!)
-      const wisps = isBoss ? 6 : 4;
-      for (let w = 0; w < wisps; w++) {
-        const phase = (this.time * 2.6 + w * 0.37 + d.id * 0.2) % 1.0;
-        const ang = (w / wisps) * Math.PI * 2 + this.time * 1.4;
-        const wx = Math.round(cx + Math.cos(ang) * (rBase * 0.78));
-        const wy = Math.round(cy + 6 - phase * (isBoss ? 28 : 18));
-        sCtx.fillStyle = `rgba(182, 76, 250, ${((1 - phase) * auraA).toFixed(2)})`;
-        sCtx.fillRect(wx - 1, wy - 2, 2, 4);
-      }
-      sCtx.restore();
+      this.drawPurpleAuraLayer(sCtx, eCtx, auraCx, auraCy, isBoss, d.threat_aura, d.id || 1, 'back');
     }
 
     const key = isBoss
@@ -2631,16 +2912,18 @@ export class GameRenderer {
       this.assets.drawFrame(sCtx, key, frame, dx, dy, flipX);
     }
 
-    // NOTE: Red circle windup telegraph REMOVED completely per Update 1 Section 2.3!
+    // Global Purple Strength Aura — Front Pass (wispy translucent purple miasma curling in front of sprite!)
+    if (d.threat_aura && d.threat_aura > 0.04) {
+      this.drawPurpleAuraLayer(sCtx, eCtx, auraCx, auraCy, isBoss, d.threat_aura, d.id || 1, 'front');
+    }
 
-    // Hurt / Sunlight Burn / Fire Burn / Slow feedback
+    // NOTE: Red circle windup telegraph and solid white hit-flash REMOVED completely!
+
+    // Sunlight Burn / Fire Burn / Slow elemental status feedback (NO solid white hurt flash!)
     if (d.sun_burning) {
       const f = 0.55 + 0.35 * Math.sin(this.time * 22 + d.id);
       eCtx.fillStyle = `rgba(255, 212, 92, ${f.toFixed(2)})`;
       eCtx.fillRect(dx + 8, dy + 4, spriteSize - 16, spriteSize - 10);
-    } else if (d.hurt_flash > 0) {
-      eCtx.fillStyle = 'rgba(248, 240, 224, 0.85)';
-      eCtx.fillRect(dx + 8, dy + 6, spriteSize - 16, spriteSize - 12);
     } else if (d.burning) {
       eCtx.fillStyle = 'rgba(255, 115, 35, 0.65)';
       eCtx.fillRect(dx + 11, dy + 8, spriteSize - 22, spriteSize - 18);
@@ -2678,18 +2961,18 @@ export class GameRenderer {
       sCtx.fillRect(gx - 1, gy - 1, 2, 2);
     }
 
-    // Vivid red `!` Line-of-Sight alert icon (trainer_can_see)
+    // Vivid red `!` Line-of-Sight alert icon (trainer_can_see) — compact 2x5 + 2x2 pixel exclamation
     if (d.alert_timer > 0 || d.seeing_player) {
-      const ax = Math.round(d.x - camX - 2);
-      const ay = Math.round(dy - 14 + Math.sin(this.time * 16) * 1.2);
+      const ax = Math.round(d.x - camX - 1);
+      const ay = Math.round(dy - 11 + Math.sin(this.time * 16) * 1.0);
       sCtx.fillStyle = '#14080e';
-      sCtx.fillRect(ax - 1, ay - 1, 6, 13);
+      sCtx.fillRect(ax - 1, ay - 1, 4, 10);
       sCtx.fillStyle = '#ff2a4b';
-      sCtx.fillRect(ax, ay, 4, 7);
-      sCtx.fillRect(ax, ay + 9, 4, 2);
+      sCtx.fillRect(ax, ay, 2, 5);
+      sCtx.fillRect(ax, ay + 6, 2, 2);
       eCtx.fillStyle = '#ff3858';
-      eCtx.fillRect(ax, ay, 4, 7);
-      eCtx.fillRect(ax, ay + 9, 4, 2);
+      eCtx.fillRect(ax, ay, 2, 5);
+      eCtx.fillRect(ax, ay + 6, 2, 2);
     }
 
     // Diegetic Overhead HP + Posture Bars (regular demons; Teoni uses cinematic Boss Bar!)
@@ -3611,9 +3894,9 @@ export class GameRenderer {
         const sx = Math.round((sd.x - camX) * S);
         const sy = Math.round((sd.y - camY - 28) * S);
         ctx.fillStyle = '#0d0b0a';
-        ctx.fillText('[LMB / RMB] STEALTH KILL', sx + 1, sy + 1);
+        ctx.fillText('Execute', sx + 1, sy + 1);
         ctx.fillStyle = '#ffd166';
-        ctx.fillText('[LMB / RMB] STEALTH KILL', sx, sy);
+        ctx.fillText('Execute', sx, sy);
       }
     } else if (state.executable_demon_id && !(state.struggle && state.struggle.active) && !state.exec_stage) {
       const ed = (state.demons || []).find((d) => d.id === state.executable_demon_id);
@@ -3621,9 +3904,9 @@ export class GameRenderer {
         const ex = Math.round((ed.x - camX) * S);
         const ey = Math.round((ed.y - camY - (ed.kind === 3 ? 44 : 28)) * S);
         ctx.fillStyle = '#0d0b0a';
-        ctx.fillText('[LMB / RMB] EXECUTE', ex + 1, ey + 1);
+        ctx.fillText('Execute', ex + 1, ey + 1);
         ctx.fillStyle = '#ff4b69';
-        ctx.fillText('[LMB / RMB] EXECUTE', ex, ey);
+        ctx.fillText('Execute', ex, ey);
       }
     }
 

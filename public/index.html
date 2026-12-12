@@ -200,28 +200,22 @@
           <button id="btn-map2-return" type="button" class="px-btn px-btn-jade">Return to Mount Fujikasane Forest</button>
         </div>
 
-        <!-- Teoni Boss HP & Posture Bar (visible only during Boss Battle) -->
-        <div id="boss-hud" class="hud-box boss-hud hidden">
-          <div class="boss-head-row">
-            <span id="boss-name" class="boss-name">TEONI — THE HAND DEMON</span>
-            <span id="boss-stun-tag" class="boss-stun-tag hidden">POSTURE BROKEN — EXECUTE!</span>
+        <!-- Teoni Boss Health & Thin Posture Bar (clean minimal: Boss Name + Health Bar + Thin Posture Bar, no outer box!) -->
+        <div id="boss-hud" class="boss-hud hidden">
+          <span id="boss-name" class="boss-name">Teoni</span>
+          <div class="boss-hp-track">
+            <div id="boss-hp-fill" class="boss-hp-fill" style="width:100%"></div>
           </div>
-          <div class="sleek-track boss-hp-track">
-            <div id="boss-hp-fill" class="sleek-fill fill-hp" style="width:100%"></div>
-          </div>
-          <div class="sleek-track boss-pos-track">
-            <div id="boss-posture-fill" class="sleek-fill fill-posture" style="width:100%"></div>
+          <div class="boss-pos-track">
+            <div id="boss-posture-fill" class="boss-pos-fill" style="width:100%"></div>
           </div>
         </div>
 
-        <!-- Neck-Cutting Struggle Clash Bar (visible only during active Struggle) -->
-        <div id="struggle-hud" class="hud-box struggle-hud hidden">
-          <div class="struggle-title">NECK-CUTTING STRUGGLE</div>
+        <!-- Neck-Cutting Struggle Progress Bar (clean red bar ONLY, no outer box or labels!) -->
+        <div id="struggle-hud" class="struggle-hud hidden">
           <div class="struggle-track">
             <div id="struggle-fill" class="struggle-fill" style="width:50%"></div>
-            <div class="struggle-mid-notch"></div>
           </div>
-          <div class="struggle-prompt">SPAM [<span id="struggle-key">LMB / RMB</span>] TO SEVER NECK!</div>
         </div>
 
         <!-- Toggleable Chapter 3 Vector Telemetry Slate (toggled via Pause Modal Top-Right or V / F3) -->
@@ -291,6 +285,7 @@
           <div class="dlg-main">
             <div class="dlg-head">
               <span id="dlg-speaker" class="dlg-speaker">TANJIRO KAMADO</span>
+              <span id="dlg-mood" class="dlg-mood hidden"></span>
             </div>
             <p id="dlg-text" class="dlg-text"></p>
             <div class="dlg-foot">
@@ -300,6 +295,19 @@
             </div>
           </div>
         </div>
+      </div>
+      <!-- Cinematic In-World Death Overlay (Revealed 2.0s after instant decapitation) -->
+      <div id="death-overlay" class="death-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="death-title">
+        <div class="death-center">
+          <h1 id="death-title" class="death-title">You have been killed.</h1>
+          <nav id="death-menu" class="death-menu" aria-label="Death Options">
+            <button id="btn-death-restart" type="button" class="death-text-btn">Restart</button>
+            <button id="btn-death-boss" type="button" class="death-text-btn hidden">Restart before Boss</button>
+            <button id="btn-death-load" type="button" class="death-text-btn">Load Save</button>
+            <button id="btn-death-quit" type="button" class="death-text-btn">Quit</button>
+          </nav>
+        </div>
+        <p id="death-tip" class="death-tip"></p>
       </div>
     </div>
   </section>
@@ -751,6 +759,9 @@
 
   <!-- Global Fixed Floating Tooltip for (i) Badges (never clipped by modal scroll containers!) -->
   <div id="info-tooltip" class="floating-tooltip hidden" role="tooltip"></div>
+
+  <!-- Global Smooth Fade-to-Black Transition Curtain (Above HUD & Modals) -->
+  <div id="scene-fade-curtain" class="scene-fade-curtain" aria-hidden="true"></div>
 
   <script type="module" src="js/main.js"></script>
 </body>

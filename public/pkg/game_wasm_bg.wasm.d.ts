@@ -64,6 +64,7 @@ export const gameengine_set_rng_seed: (a: number, b: number, c: number) => void;
 export const gameengine_set_ult: (a: number, b: number) => void;
 export const gameengine_solve_basis_coordinates_json: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const gameengine_start_stage: (a: number, b: number, c: number) => void;
+export const gameengine_start_teoni_phase2_transform: (a: number) => void;
 export const gameengine_start_world: (a: number, b: number) => void;
 export const gameengine_step: (a: number, b: number) => void;
 export const gameengine_toggle_lock_on: (a: number) => void;

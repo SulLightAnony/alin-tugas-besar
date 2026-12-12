@@ -3,6 +3,7 @@
 // Circular Skill Tree with (i) Tooltips, Pause/Settings Sub-Panel & Clean Cinematic Dialogue
 
 import {
+  STAT_CAP,
   STATS_META,
   SKILLS_META,
   SUPPORT_CORPS_PLACEHOLDERS,
@@ -22,6 +23,19 @@ import { VECTOR_CATALOG, drawVectorPreview } from './vector_preview.js';
 
 const $ = (id) => document.getElementById(id);
 const SETTINGS_STORAGE_KEY = 'dsc_settings_v3';
+
+const DEATH_TIPS = [
+  'Watch for the red or amber glint in a demon’s eyes — deflect at the last instant to shatter their posture.',
+  'When the Opening Thread appears across a staggered demon’s neck, strike immediately to execute them.',
+  'Follow the thin Red Stealth Thread closely from behind; straying off the scent line snaps the thread.',
+  'Holding Guard drains posture quickly — crisp timed parries restore rhythm and protect your stance.',
+  'Orange eye glints signal heavy attacks that carry devastating posture impact if not deflected cleanly.',
+  'Save your progress across the 20 Corps slots before 05:00 — Teoni does not forgive hesitation.',
+  'Water Breathing keeps your stamina flowing cleanly; Hinokami Kagura burns fiercely at the cost of poise.',
+  'Demons wrapped in violet miasma far outmatch your current strength — rely on parries and executions.',
+  'Avoid lingering inside timber shelters for too long; the forest hunts those who hide.',
+  'Invest Stat Points in Willpower, Defense, and Agility to survive prolonged duels until sunrise.',
+];
 
 // Zero Wind Zone (Tile 3 removed completely)
 const TILE_NAMES = {
@@ -72,9 +86,14 @@ const app = {
   rebinding: null, // { actionId, slot } | null
   rebindCooldownUntil: 0,
   resultShown: false,
+  deathOverlayShown: false,
+  slotsOpenedFromDeath: false,
   openingDialoguePlayed: false,
   teoniDialoguePlayed: false,
+  teoniPhase2DialoguePlayed: false,
   victoryDialoguePlayed: false,
+  prevInMap2: false,
+  sceneTransitioning: false,
   activeBuildTab: 'stats',
   focusedStatIdx: 0,
   selectedSkillId: 1,
@@ -300,11 +319,13 @@ async function bootstrap() {
     box: $('dlg-box'),
     portrait: $('dlg-portrait'),
     speaker: $('dlg-speaker'),
+    mood: $('dlg-mood'),
     text: $('dlg-text'),
     nextHint: $('dlg-next-hint'),
     skipBar: $('dlg-skip-bar'),
     skipFill: $('dlg-skip-fill'),
   });
+  await app.dialogue.initManifest();
 
   wireLoginEvents();
   wireHudAndModalEvents();
@@ -531,7 +552,7 @@ function wireLoginEvents() {
       $('upass').value = '';
       app.sound.play('ui_confirm');
 
-      enterMountFujikasane(true);
+      await runSceneFadeTransition(() => enterMountFujikasane(true));
     } catch (err) {
       errEl.textContent = `Server unreachable: ${err.message}. Start backend via cd server && cargo run.`;
       console.error(err);
@@ -539,6 +560,98 @@ function wireLoginEvents() {
       btn.disabled = false;
     }
   });
+}
+
+function waitMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function nextFrame() {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+// Global Smooth Fade-to-Black Transition Curtain (0 -> 1 -> execute -> 1 -> 0)
+async function runSceneFadeTransition(actionFn) {
+  if (app.sceneTransitioning) {
+    if (typeof actionFn === 'function') await actionFn();
+    return;
+  }
+  const curtain = $('scene-fade-curtain');
+  if (!curtain) {
+    if (typeof actionFn === 'function') await actionFn();
+    return;
+  }
+  app.sceneTransitioning = true;
+  clearHeldInputs();
+  curtain.style.transition = 'opacity 320ms ease';
+  curtain.classList.add('active');
+  await waitMs(340);
+  try {
+    if (typeof actionFn === 'function') {
+      await actionFn();
+    }
+  } finally {
+    await nextFrame();
+    await waitMs(65);
+    curtain.style.transition = 'opacity 380ms ease';
+    curtain.classList.remove('active');
+    await waitMs(390);
+    app.sceneTransitioning = false;
+  }
+}
+
+// Instant-black veil reveal used when crossing the Exit Bridge into Map 2
+function pulseFadeRevealFromBlack() {
+  const curtain = $('scene-fade-curtain');
+  if (!curtain || app.sceneTransitioning) return;
+  curtain.style.transition = 'none';
+  curtain.classList.add('active');
+  void curtain.offsetHeight;
+  setTimeout(() => {
+    curtain.style.transition = 'opacity 420ms ease';
+    curtain.classList.remove('active');
+  }, 140);
+}
+
+function hideDeathOverlay() {
+  app.deathOverlayShown = false;
+  app.slotsOpenedFromDeath = false;
+  const ov = $('death-overlay');
+  if (ov) {
+    ov.classList.add('hidden');
+    ov.classList.remove('revealed');
+  }
+  const stage = $('game-stage');
+  if (stage) stage.classList.remove('death-shake');
+}
+
+function showDeathOverlay(state) {
+  clearHeldInputs();
+  app.deathOverlayShown = true;
+  const ov = $('death-overlay');
+  if (!ov) return;
+
+  const bossBtn = $('btn-death-boss');
+  if (bossBtn) {
+    bossBtn.classList.toggle('hidden', !Boolean(state && state.died_during_boss));
+  }
+  const tipEl = $('death-tip');
+  if (tipEl) {
+    tipEl.textContent = DEATH_TIPS[Math.floor(Math.random() * DEATH_TIPS.length)];
+  }
+
+  ov.classList.remove('hidden', 'revealed');
+  void ov.offsetWidth;
+  ov.classList.add('revealed');
+
+  // Crisp synchronized impact screen shake + dramatic title reveal SFX
+  const stage = $('game-stage');
+  if (stage && app.settings.screenShake && !app.reducedMotion) {
+    stage.classList.remove('death-shake');
+    void stage.offsetWidth;
+    stage.classList.add('death-shake');
+  }
+  app.sound.play('death_title_reveal', 1.0);
 }
 
 function reseedEngineRng() {
@@ -550,14 +663,18 @@ function reseedEngineRng() {
 
 function enterMountFujikasane(keepSavedPos) {
   app.sound.unlock();
-  if (app.dialogue && app.dialogue.active) {
-    app.dialogue.finish();
+  if (app.dialogue) {
+    if (app.dialogue.active) app.dialogue.finish();
+    app.dialogue.initManifest();
   }
   closeAllModals(true);
+  hideDeathOverlay();
   app.resultShown = false;
   app.openingDialoguePlayed = false;
   app.teoniDialoguePlayed = false;
+  app.teoniPhase2DialoguePlayed = false;
   app.victoryDialoguePlayed = false;
+  app.prevInMap2 = false;
   clearHeldInputs();
 
   app.renderer.clearBloodDecals();
@@ -594,10 +711,13 @@ function restartBeforeBossCheckpoint() {
     app.dialogue.finish();
   }
   closeAllModals(true);
+  hideDeathOverlay();
   app.resultShown = false;
   app.openingDialoguePlayed = true;
   app.teoniDialoguePlayed = false;
+  app.teoniPhase2DialoguePlayed = false;
   app.victoryDialoguePlayed = false;
+  app.prevInMap2 = false;
   clearHeldInputs();
 
   app.renderer.clearBloodDecals();
@@ -666,6 +786,8 @@ async function signOutToLogin(message = '') {
   app.silentSavePending = false;
   clearHeldInputs();
   closeAllModals(true);
+  hideDeathOverlay();
+  app.prevInMap2 = false;
   showView('login');
   if (message) $('login-error').textContent = message;
 }
@@ -753,13 +875,14 @@ function startLoop() {
           fsData = app.focusedSense.getRenderData(app.keybinds);
         }
 
+        const isDead = state.stage_status === 2;
         const modalBlocking = Boolean(
           app.pauseModalOpen ||
           app.buildModalOpen ||
           app.parryTutorialOpen ||
           app.bridgeModalOpen ||
           app.quitConfirmOpen ||
-          app.resultShown
+          (app.resultShown && !isDead)
         );
         const dialogueActive = Boolean(app.dialogue && app.dialogue.active);
         const allowLightning = !(modalBlocking || dialogueActive);
@@ -801,14 +924,14 @@ function startLoop() {
           state.focused_sense_active || (app.focusedSense && app.focusedSense.isChanneling())
         );
 
-        // Dynamic 2D Stereo Spatial Ambience (River, Fire/Torches, Night/Day Forest, Rain, Wind, Indoor Muffle)
+        // Dynamic 2D Stereo Spatial Ambience — keeps running naturally during cinematic death!
         app.sound.updateAmbience(state, dt, {
           paused: modalBlocking,
           focusedSense: focusedSenseActive,
           dialogueActive,
         });
 
-        // Daytime & Boss Fight Background Music (Boss priority + smooth crossfade + Pause/Dialogue/Sense ducking)
+        // Daytime & Boss Fight BGM — smoothly fades out to 0 during death (selectBgmTrackForState returns null)
         app.sound.updateBgm(state, dt, {
           paused: modalBlocking,
           focusedSense: focusedSenseActive,
@@ -817,10 +940,16 @@ function startLoop() {
 
         // Surface-aware stride-synchronized footsteps + Stealth Thread creep modulation
         app.sound.updateFootsteps(state, dt, {
-          paused: modalBlocking,
+          paused: modalBlocking || isDead,
           focusedSense: focusedSenseActive,
           dialogueActive,
         });
+
+        // Detect crossing Exit Bridge into Map 2 -> smooth black curtain reveal
+        if (!app.prevInMap2 && state.in_map_2) {
+          pulseFadeRevealFromBlack();
+        }
+        app.prevInMap2 = Boolean(state.in_map_2);
 
         app.renderer.render(state, app.mouseScreen, dt, fsData, allowLightning);
         updateGameHud(state);
@@ -841,9 +970,49 @@ function startLoop() {
           app.dialogue.start('teoni');
         }
 
-        if (state.stage_status !== 0 && !app.resultShown) {
+        // Boss Teoni Phase 2 Cinematic Dialogue -> Violent Tremble + Purple Shockwave Transformation!
+        if (
+          state.teoni_phase2_dialogue_pending &&
+          !app.teoniPhase2DialoguePlayed &&
+          app.dialogue &&
+          !app.dialogue.active
+        ) {
+          app.teoniPhase2DialoguePlayed = true;
+          app.dialogue.start('teoni_phase2', () => {
+            if (app.engine && typeof app.engine.start_teoni_phase2_transform === 'function') {
+              app.engine.start_teoni_phase2_transform();
+            }
+          });
+        }
+
+        // Victory Dialogue: Trigger when entering 06:00 after defeating Teoni
+        if (
+          state.stage_status === 0 &&
+          state.teoni_defeated &&
+          state.clock_hour === 6 &&
+          !app.victoryDialoguePlayed &&
+          app.dialogue &&
+          !app.dialogue.active
+        ) {
+          app.victoryDialoguePlayed = true;
+          app.dialogue.start('victory');
+        }
+
+        // Cinematic Death Flow (stage_status === 2): wait 4.0s real-time then slam in "You have been killed."
+        if (isDead) {
+          if (!app.resultShown) {
+            app.resultShown = true;
+            clearHeldInputs();
+            if (app.dialogue && app.dialogue.active) {
+              app.dialogue.finish();
+            }
+          }
+          if (!app.deathOverlayShown && (state.death_timer || 0) >= 3.0) {
+            showDeathOverlay(state);
+          }
+        } else if (state.stage_status === 1 && !app.resultShown) {
           app.resultShown = true;
-          if (state.stage_status === 1 && !app.victoryDialoguePlayed && app.dialogue) {
+          if (!app.victoryDialoguePlayed && app.dialogue) {
             app.victoryDialoguePlayed = true;
             app.dialogue.start('victory', () => showResultModal(state));
           } else {
@@ -1136,6 +1305,8 @@ function wireGameplayInputs() {
         closeVectorBridgeModal();
       } else if (app.buildModalOpen) {
         closeBuildModal();
+      } else if (app.pauseModalOpen && app.slotsOpenedFromDeath) {
+        closePauseModal();
       } else if (!app.resultShown) {
         if (app.pauseModalOpen) {
           if (app.pauseSubView !== 'main') {
@@ -1376,7 +1547,10 @@ function updateGameHud(s) {
 
   // 4. Alerts, Level-Up Banner, Boss Bar, Post-Teoni Save Recommendation & Map 2 Controls
   const hudLayer = $('hud-layer');
-  if (hudLayer) hudLayer.classList.toggle('hud-hidden-map2', !!s.in_map_2);
+  if (hudLayer) {
+    hudLayer.classList.toggle('hud-hidden-map2', !!s.in_map_2);
+    hudLayer.classList.toggle('hidden', s.stage_status === 2);
+  }
   const map2Wrap = $('map2-return-wrap');
   if (map2Wrap) map2Wrap.classList.toggle('hidden', !s.in_map_2);
   const saveBanner = $('teoni-save-banner');
@@ -1389,13 +1563,17 @@ function updateGameHud(s) {
   const bossHud = $('boss-hud');
   if (s.boss) {
     bossHud.classList.remove('hidden');
-    $('boss-name').textContent = s.boss.name;
+    $('boss-name').textContent = s.boss.name || 'Teoni';
     const bhp = Math.max(0, Math.min(100, (s.boss.hp / Math.max(1, s.boss.max_hp)) * 100));
     const bpos = Math.max(0, Math.min(100, (s.boss.posture / Math.max(1, s.boss.max_posture)) * 100));
-    $('boss-hp-fill').style.width = `${bhp.toFixed(1)}%`;
-    $('boss-posture-fill').style.width = `${bpos.toFixed(1)}%`;
-    $('boss-posture-fill').classList.toggle('broken', s.boss.stunned);
-    $('boss-stun-tag').classList.toggle('hidden', !s.boss.stunned);
+    const hpFill = $('boss-hp-fill');
+    hpFill.style.width = `${bhp.toFixed(1)}%`;
+    hpFill.classList.toggle('phase2', (s.boss.phase || 1) >= 2);
+    const posFill = $('boss-posture-fill');
+    if (posFill) {
+      posFill.style.width = `${bpos.toFixed(1)}%`;
+      posFill.classList.toggle('broken', Boolean(s.boss.stunned));
+    }
   } else {
     bossHud.classList.add('hidden');
   }
@@ -1405,7 +1583,6 @@ function updateGameHud(s) {
     strHud.classList.remove('hidden');
     const pct = Math.max(0, Math.min(100, s.struggle.progress * 100));
     $('struggle-fill').style.width = `${pct.toFixed(1)}%`;
-    $('struggle-key').textContent = `${app.keybinds.getPrimaryLabel('lightAttack')} / ${app.keybinds.getPrimaryLabel('heavyAttack')}`;
   } else {
     strHud.classList.add('hidden');
   }
@@ -1551,7 +1728,13 @@ function wireHudAndModalEvents() {
   // Pause Menu (Order: Resume, Save / Load, Guide Book, Settings, Developer, Quit)
   $('btn-resume').addEventListener('click', () => closePauseModal());
   $('btn-pause-slots').addEventListener('click', () => setPauseSubView('slots'));
-  $('btn-slots-back').addEventListener('click', () => setPauseSubView('main'));
+  $('btn-slots-back').addEventListener('click', () => {
+    if (app.slotsOpenedFromDeath) {
+      closePauseModal();
+    } else {
+      setPauseSubView('main');
+    }
+  });
   $('btn-pause-guide').addEventListener('click', () => setPauseSubView('guide'));
   $('btn-guide-back').addEventListener('click', () => setPauseSubView('main'));
   $('btn-pause-settings').addEventListener('click', () => setPauseSubView('settings'));
@@ -1564,7 +1747,7 @@ function wireHudAndModalEvents() {
   $('btn-quit-cancel').addEventListener('click', () => closeQuitConfirmModal());
   $('btn-quit-confirm').addEventListener('click', async () => {
     closeQuitConfirmModal(true);
-    await signOutToLogin('');
+    await runSceneFadeTransition(() => signOutToLogin(''));
   });
 
   // Footer Reset Confirmation (Save Modal Footer)
@@ -1672,18 +1855,40 @@ function wireHudAndModalEvents() {
     $('kb-hint').textContent = 'Default Main & Alternative keybinds restored.';
   });
 
-  // Result / Boss Death Checkpoint modal
+  // Victory Summary modal
   $('btn-res-boss-checkpoint').addEventListener('click', () => {
     app.sound.play('ui_confirm');
-    restartBeforeBossCheckpoint();
+    runSceneFadeTransition(() => restartBeforeBossCheckpoint());
   });
   $('btn-res-retry').addEventListener('click', () => {
     app.sound.play('ui_confirm');
-    enterMountFujikasane(false);
+    runSceneFadeTransition(() => enterMountFujikasane(false));
   });
   $('btn-res-save-logout').addEventListener('click', async () => {
     await saveToSqlite('res-msg');
-    await signOutToLogin('');
+    await runSceneFadeTransition(() => signOutToLogin(''));
+  });
+
+  // Cinematic In-World Death Overlay plain-text options
+  document.querySelectorAll('.death-text-btn').forEach((btn) => {
+    btn.addEventListener('mouseenter', () => app.sound.play('ui_focus'));
+  });
+  $('btn-death-restart').addEventListener('click', () => {
+    app.sound.play('ui_confirm');
+    runSceneFadeTransition(() => enterMountFujikasane(false));
+  });
+  $('btn-death-boss').addEventListener('click', () => {
+    app.sound.play('ui_confirm');
+    runSceneFadeTransition(() => restartBeforeBossCheckpoint());
+  });
+  $('btn-death-load').addEventListener('click', () => {
+    app.sound.play('ui_confirm');
+    app.slotsOpenedFromDeath = true;
+    openPauseModal('slots');
+  });
+  $('btn-death-quit').addEventListener('click', () => {
+    app.sound.play('ui_confirm');
+    runSceneFadeTransition(() => signOutToLogin(''));
   });
 }
 
@@ -1860,24 +2065,31 @@ async function handleLoadSlot(slotId) {
       return;
     }
     const loaded = await resp.json();
-    const ok = app.engine.load_slot_snapshot_json(loaded.snapshot_json);
-    if (!ok) {
-      showToast('slots-status-msg', `Slot #${slotId} snapshot could not be restored.`, true);
-      return;
-    }
-    app.renderer.clearBloodDecals();
-    app.renderer.resetLightning();
-    if (app.focusedSense) {
-      app.focusedSense.cancel();
-      app.focusedSense.target = null;
-    }
-    app.resultShown = false;
-    app.sound.resetFootsteps();
-    app.lastState = JSON.parse(app.engine.get_render_state_json());
-    updateGameHud(app.lastState);
-    app.sound.play('ui_confirm');
-    closePauseModal();
-    showToast('hud-toast', `Loaded Slot #${String(slotId).padStart(2, '0')} (${loaded.location_name} · ${loaded.ingame_time})`);
+    await runSceneFadeTransition(() => {
+      const ok = app.engine.load_slot_snapshot_json(loaded.snapshot_json);
+      if (!ok) {
+        showToast('slots-status-msg', `Slot #${slotId} snapshot could not be restored.`, true);
+        return;
+      }
+      app.renderer.clearBloodDecals();
+      app.renderer.resetLightning();
+      if (app.focusedSense) {
+        app.focusedSense.cancel();
+        app.focusedSense.target = null;
+      }
+      hideDeathOverlay();
+      app.resultShown = false;
+      app.teoniDialoguePlayed = false;
+      app.teoniPhase2DialoguePlayed = false;
+      app.victoryDialoguePlayed = false;
+      app.sound.resetFootsteps();
+      app.lastState = JSON.parse(app.engine.get_render_state_json());
+      app.prevInMap2 = Boolean(app.lastState.in_map_2);
+      updateGameHud(app.lastState);
+      app.sound.play('ui_confirm');
+      closePauseModal();
+      showToast('hud-toast', `Loaded Slot #${String(slotId).padStart(2, '0')} (${loaded.location_name} · ${loaded.ingame_time})`);
+    });
   } catch (err) {
     showToast('slots-status-msg', `Network error: ${err.message}`, true);
   }
@@ -1904,37 +2116,42 @@ async function handleDeleteSlot(slotId) {
 
 async function performActiveRunReset() {
   if (!app.engine) return;
-  $('reset-confirm-box').classList.add('hidden');
-  $('btn-reset-arm').classList.remove('hidden');
-  reseedEngineRng();
-  app.engine.reset_new_run();
-  app.renderer.clearBloodDecals();
-  app.renderer.resetLightning();
-  if (app.focusedSense) {
-    app.focusedSense.cancel();
-    app.focusedSense.target = null;
-  }
-  app.resultShown = false;
-  app.teoniDialoguePlayed = false;
-  app.victoryDialoguePlayed = false;
-  app.sound.resetFootsteps();
-  // Sync reset active state to player_saves (20 save slots remain completely untouched!)
-  try {
-    const payload = JSON.parse(app.engine.get_save_payload_json());
-    payload.replace_collections = true;
-    await fetch('/api/save', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-  } catch {
-    // Active reset still proceeds cleanly even if offline
-  }
-  app.lastState = JSON.parse(app.engine.get_render_state_json());
-  updateGameHud(app.lastState);
-  app.sound.play('ui_confirm');
-  closePauseModal();
-  showToast('hud-toast', 'Active playthrough reset to 00:00 (Save slots preserved).');
+  await runSceneFadeTransition(async () => {
+    $('reset-confirm-box').classList.add('hidden');
+    $('btn-reset-arm').classList.remove('hidden');
+    reseedEngineRng();
+    app.engine.reset_new_run();
+    app.renderer.clearBloodDecals();
+    app.renderer.resetLightning();
+    if (app.focusedSense) {
+      app.focusedSense.cancel();
+      app.focusedSense.target = null;
+    }
+    hideDeathOverlay();
+    app.resultShown = false;
+    app.teoniDialoguePlayed = false;
+    app.teoniPhase2DialoguePlayed = false;
+    app.victoryDialoguePlayed = false;
+    app.prevInMap2 = false;
+    app.sound.resetFootsteps();
+    // Sync reset active state to player_saves (20 save slots remain completely untouched!)
+    try {
+      const payload = JSON.parse(app.engine.get_save_payload_json());
+      payload.replace_collections = true;
+      await fetch('/api/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+    } catch {
+      // Active reset still proceeds cleanly even if offline
+    }
+    app.lastState = JSON.parse(app.engine.get_render_state_json());
+    updateGameHud(app.lastState);
+    app.sound.play('ui_confirm');
+    closePauseModal();
+    showToast('hud-toast', 'Active playthrough reset to 00:00 (Save slots preserved).');
+  });
 }
 
 // ======================== DEVELOPER HUB ([SPRINT 1 / 2 / 3] DIAGNOSTICS) ========================
@@ -1982,8 +2199,11 @@ function wireDeveloperHubEvents() {
   if (btnMap2Return) {
     btnMap2Return.addEventListener('click', () => {
       if (!app.engine) return;
-      app.engine.exit_map_2_to_forest();
-      app.sound.play('ui_back');
+      runSceneFadeTransition(() => {
+        app.engine.exit_map_2_to_forest();
+        app.prevInMap2 = false;
+        app.sound.play('ui_back');
+      });
     });
   }
 
@@ -2461,6 +2681,7 @@ function closePauseModal() {
   hideInfoTooltip();
   closeQuitConfirmModal(true);
   app.pauseModalOpen = false;
+  app.slotsOpenedFromDeath = false;
   $('pause-modal').classList.add('hidden');
   app.sound.play('ui_back');
   if (app.engine && !app.buildModalOpen) {
@@ -2649,19 +2870,19 @@ function renderStatsTab(state) {
 
     const row = document.createElement('div');
     row.className = `stat-line ${focused ? 'focused' : ''}`;
+    const atCap = val >= STAT_CAP;
     row.innerHTML = `
       <svg class="px-ico-sm stat-cursor" width="12" height="12"><use href="#ico-cursor" /></svg>
       <div>
         <div class="stat-head">
           <span class="stat-name">${meta.name.toUpperCase()}</span>
           <button type="button" class="info-badge" aria-label="${meta.name} info">i</button>
-          <span class="stat-sub">${meta.sub}</span>
         </div>
         <div class="stat-metrics">${metricsHtml}</div>
       </div>
       <div class="stat-right">
-        <span class="stat-rank">${val}</span>
-        <button type="button" class="px-btn px-btn-jade" ${state.stat_points <= 0 ? 'disabled' : ''}>+1</button>
+        <span class="stat-rank">${val}<small style="opacity:.55;font-size:10px">/${STAT_CAP}</small></span>
+        <button type="button" class="px-btn px-btn-jade" ${state.stat_points <= 0 || atCap ? 'disabled' : ''}>${atCap ? 'MAX' : '+1'}</button>
       </div>
     `;
 
@@ -2823,15 +3044,17 @@ function renderSkillTreeTab(state) {
 
   const act = $('skill-detail-actions');
   if (!isUnlocked) {
+    const isUlt = sel.type === 'ultimate';
+    const unlockCost = isUlt ? 5 : 3;
     const btnUnlock = document.createElement('button');
     btnUnlock.type = 'button';
     btnUnlock.className = 'px-btn px-btn-jade';
-    btnUnlock.disabled = !prereqMet || state.skill_points <= 0;
+    btnUnlock.disabled = !prereqMet || state.skill_points < unlockCost;
     btnUnlock.textContent = !prereqMet
       ? `Unlock ${prereqMeta.short} First`
-      : state.skill_points <= 0
-        ? 'Requires 1 Skill Pt'
-        : 'Unlock Form (1 Skill Pt)';
+      : state.skill_points < unlockCost
+        ? `Requires ${unlockCost} Skill Pts`
+        : `Unlock Form (${unlockCost} Skill Pts)`;
     btnUnlock.addEventListener('click', () => {
       if (app.engine.unlock_skill(sel.id)) {
         app.sound.play('level_up');
@@ -2840,15 +3063,18 @@ function renderSkillTreeTab(state) {
     });
     act.appendChild(btnUnlock);
   } else {
+    const isUlt = sel.type === 'ultimate';
+    const maxLv = isUlt ? 10 : 20;
+    const upCost = isUlt ? 2 : 1;
     const btnUp = document.createElement('button');
     btnUp.type = 'button';
     btnUp.className = 'px-btn px-btn-jade';
-    btnUp.disabled = lv >= 5 || state.skill_points <= 0;
-    btnUp.textContent = lv >= 5
-      ? 'Max Rank (Lv. 5)'
-      : state.skill_points <= 0
-        ? 'Needs 1 Skill Pt'
-        : `Upgrade to Lv. ${lv + 1} (1 Skill Pt)`;
+    btnUp.disabled = lv >= maxLv || state.skill_points < upCost;
+    btnUp.textContent = lv >= maxLv
+      ? `Max Rank (Lv. ${maxLv})`
+      : state.skill_points < upCost
+        ? `Needs ${upCost} Skill Pt${upCost > 1 ? 's' : ''}`
+        : `Upgrade to Lv. ${lv + 1} (${upCost} Skill Pt${upCost > 1 ? 's' : ''})`;
     btnUp.addEventListener('click', () => {
       if (app.engine.upgrade_skill(sel.id)) {
         app.sound.play('level_up');

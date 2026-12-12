@@ -1,0 +1,323 @@
+{
+  "expressions": [
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/serious.png",
+      "key": "tanjiro_tense",
+      "label": "Tanjiro — Tense / Vigilant"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/neutral.png",
+      "key": "tanjiro_focused",
+      "label": "Tanjiro — Focused"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/determined_smile.png",
+      "key": "tanjiro_determined",
+      "label": "Tanjiro — Determined"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/angry.png",
+      "key": "tanjiro_angry",
+      "label": "Tanjiro — Furious Resolve"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/shocked_heavy.png",
+      "key": "tanjiro_shocked",
+      "label": "Tanjiro — Shocked"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/shocked_panic.png",
+      "key": "tanjiro_shocked_panic",
+      "label": "Tanjiro — Startled Panic"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/panic_worried.png",
+      "key": "tanjiro_worried",
+      "label": "Tanjiro — Worried"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/exhausted_sleepy.png",
+      "key": "tanjiro_exhausted",
+      "label": "Tanjiro — Exhausted"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/smile_soft.png",
+      "key": "tanjiro_smile_soft",
+      "label": "Tanjiro — Relieved Smile"
+    },
+    {
+      "character": "Teoni",
+      "imagePath": "assets/portraits/teoni/neutral.png",
+      "key": "teoni_smug",
+      "label": "Teoni — Sadistic & Mocking"
+    },
+    {
+      "character": "Teoni",
+      "imagePath": "assets/portraits/teoni/neutral.png",
+      "key": "teoni_enraged",
+      "label": "Teoni — Enraged"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/hesitant.png",
+      "key": "hesitant",
+      "label": "Tanjiro - Hesitant"
+    },
+    {
+      "character": "Tanjiro Kamado",
+      "imagePath": "assets/portraits/tanjiro/smile_brightful.png",
+      "key": "tanjiro_smile_brightful",
+      "label": "Tanjiro - Smile Brightful"
+    }
+  ],
+  "lines": [
+    {
+      "expression": "tanjiro_tense",
+      "id": "opening_01",
+      "mood": "Vigilant & Tense",
+      "order": 1,
+      "scene": "opening",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "The wisteria blossoms end at this ridge... From here up the summit of Mount Fujikasane, demons prowl freely until dawn.",
+      "text_ja": "藤の花はここまでか……ここから先、藤襲山の頂までは、夜明けまで鬼が解き放たれている。",
+      "vo": {
+        "file": "assets/audio/files/op_ln1.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 9.482,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "hesitant",
+      "id": "opening_02",
+      "mood": "Vigilant & Tense",
+      "order": 2,
+      "scene": "opening",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "That foul stench drifting through the cold cedar wind—dried blood and demonic miasma. Several are already hunting close by.",
+      "text_ja": "冷たい杉木立の風に混じる、この血と鬼の腐臭……もう近くに何体も潜んでいる。",
+      "vo": {
+        "file": "assets/audio/files/op_ln2.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 9.247,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_focused",
+      "id": "opening_03",
+      "mood": "Focused",
+      "order": 3,
+      "scene": "opening",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "Total Concentration... Steady my lungs, quiet my footsteps, and remember every boulder and breath Master Urokodaki drilled into my bones.",
+      "text_ja": "全集中……呼吸を整え、気配を消せ。鱗滝さんに叩き込まれた型と訓練を、一太刀も忘れるな。",
+      "vo": {
+        "file": "assets/audio/files/op_ln3.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 11.99,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_tense",
+      "id": "opening_04",
+      "mood": "Solemn & Resolute",
+      "order": 4,
+      "scene": "opening",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "Sabito and Makomo guided my blade on Mount Sagiri. I refuse to waste the life and sword entrusted to me.",
+      "text_ja": "狭霧山で錆兎と真菰が導いてくれたこの剣……託された命と想いを、ここで終わらせるわけにはいかない。",
+      "vo": {
+        "file": "assets/audio/files/op_ln4.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 10.971,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_tense",
+      "id": "opening_05",
+      "mood": "Determined",
+      "order": 5,
+      "scene": "opening",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "Seven nights until Final Selection ends—wait for me, Nezuko. I will live through this night and see morning light again.",
+      "text_ja": "最終選別の七日間を必ず生き延びてみせる。待っていてくれ、禰豆子……必ず夜明けまで生きて帰る。",
+      "vo": {
+        "file": "assets/audio/files/op_ln5.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 9.352,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_tense",
+      "id": "exploration_01",
+      "mood": "Vigilant & Tense",
+      "order": 1,
+      "scene": "exploration",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "I cannot linger for too long—if I stay still, the demons circling outside will pinpoint my scent.",
+      "text_ja": "長くは留まれない……じっとしていれば、外を回る鬼に匂いを嗅ぎつけられる。",
+      "vo": {
+        "file": "assets/audio/files/expl_ln1.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 6.975,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "teoni_smug",
+      "id": "boss_intro_01",
+      "mood": "Sadistic & Mocking",
+      "order": 1,
+      "scene": "boss_intro",
+      "speaker": "Teoni",
+      "text_en": "Hehehehe... Another little fox cub reeking of Sakonji Urokodaki's Water Breathing. Forty-seven years trapped inside this wisteria cage, and he still sends me fresh snacks!",
+      "text_ja": "ヒヒヒヒ……また鱗滝左近次の匂いがする子狐が来たか。藤の花の牢獄に閉じ込められて四十七年、あいつは懲りずに餌を寄越してくれるなァ。",
+      "vo": {
+        "file": "assets/audio/files/boss_intro_01_boss_teoni_ln1.mp3",
+        "gain": 3,
+        "playbackRate": 1,
+        "trimEnd": 17.162,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_angry",
+      "id": "boss_intro_02",
+      "mood": "Shocked & Vigilant",
+      "order": 2,
+      "scene": "boss_intro",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "His entire body is twisted out of dozens of massive arms! The stench of blood clinging to him—how many Demon Slayers has he devoured?!",
+      "text_ja": "体中が何十本もの巨大な腕で覆われている……この夥しい血の匂い、今まで何人の隊士を喰らってきたんだっ……！",
+      "vo": {
+        "file": "assets/audio/files/boss_teoni_ln1.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 11.076,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "teoni_smug",
+      "id": "boss_intro_03",
+      "mood": "Sadistic & Mocking",
+      "order": 3,
+      "scene": "boss_intro",
+      "speaker": "Teoni",
+      "text_en": "Thirteen of Urokodaki's precious students already snapped their Nichirin blades on my neck! That boy with peach hair and the girl in the flowered kimono tasted sweetest of all!",
+      "text_ja": "鱗滝の弟子はもう十三人も喰ったよ。あの宍色の髪のガキも、花柄の着物のガキも、俺の首を斬れずにへし折られて喰われたんだ。",
+      "vo": {
+        "file": "assets/audio/files/boss_teoni_ln2.mp3",
+        "gain": 3,
+        "playbackRate": 1,
+        "trimEnd": 14.42,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_angry",
+      "id": "boss_intro_04",
+      "mood": "Furious Resolve",
+      "order": 4,
+      "scene": "boss_intro",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "Silence! Water Breathing, First Form—my blade will cleave straight through your thickened neck and finally let their souls rest!",
+      "text_ja": "黙れ……！水の呼吸をもって、お前のその醜い首を断ち切り、奪われた全員の無念を今ここで晴らす！",
+      "vo": {
+        "file": "assets/audio/files/boss_intro_04_boss_teoni_ln2.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 12.382,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "teoni_enraged",
+      "id": "boss_phase2_01",
+      "mood": "Enraged",
+      "order": 1,
+      "scene": "boss_phase2",
+      "speaker": "Teoni",
+      "text_en": "Grrrraaagh!! Damn that old man Urokodaki—chaining me in the dark while the years rotted away! I will crush every bone in your body before dawn touches this peak!",
+      "text_ja": "グオオオオッ！！忌々しい鱗滝め……よくも俺をこの暗闇に閉じ込めたなァ！！夜明け前にその小僧ごと、木っ端微塵に握り潰してくれる！！",
+      "vo": {
+        "file": "assets/audio/files/boss_teoni_ln3.mp3",
+        "gain": 3,
+        "playbackRate": 1,
+        "trimEnd": 17.058,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_worried",
+      "id": "boss_phase2_02",
+      "mood": "Shocked & Braced",
+      "order": 2,
+      "scene": "boss_phase2",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "A violent surge of purple miasma is tearing out of him!",
+      "text_ja": "凄まじい紫の瘴気が、あいつの中から引き裂くように溢れ出している……！",
+      "vo": {
+        "file": "assets/audio/files/boss_phase2_02_boss_teoni_ln3.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 6.478,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_tense",
+      "id": "victory_01",
+      "mood": "Exhausted & Solemn",
+      "order": 1,
+      "scene": "victory",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "The scent of blood and hatred has vanished into ashes... Sabito, Makomo, everyone—it is finally over.",
+      "text_ja": "血と憎悪の匂いが灰になって消えていく……錆兎、真菰、みんな……ようやく終わったよ。",
+      "vo": {
+        "file": "assets/audio/files/boss_teoni_ln4.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 10.371,
+        "trimStart": 0
+      }
+    },
+    {
+      "expression": "tanjiro_smile_soft",
+      "id": "victory_02",
+      "mood": "Relieved & Warm",
+      "order": 2,
+      "scene": "victory",
+      "speaker": "Tanjiro Kamado",
+      "text_en": "Golden morning light is spilling over the wisteria trees. Dawn is here—I survived Mount Fujikasane.",
+      "text_ja": "藤の花の向こうから朝の光が差し込んでいる。夜明けだ……藤襲山を生き残ったんだ。",
+      "vo": {
+        "file": "assets/audio/files/boss_teoni_ln5.mp3",
+        "gain": 1,
+        "playbackRate": 1,
+        "trimEnd": 8.333,
+        "trimStart": 0
+      }
+    }
+  ],
+  "version": "1.0"
+}
